@@ -1,0 +1,800 @@
+// ═══════════════════════════════════════════════════════════════════
+// MathQuest: Unified Backend Sync Layer (Firebase Firestore + Server Fallback)
+// Menggunakan Firebase Firestore bila firebase-config.js terisi, atau API lokal server.py
+// ═══════════════════════════════════════════════════════════════════
+
+(function () {
+  const TEACHER_CODES = new Set(['GURU123', 'GURU2026']);
+  const PLAYER_TIMEOUT_SEC = 25;
+
+  let fbDb = null;
+  let fbReady = false;
+  let fbError = '';
+
+  function getActiveConfig() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('mq_firebase_cfg') || 'null');
+      if (saved && saved.apiKey && saved.projectId) return saved;
+    } catch {}
+    const cfg = window.FIREBASE_CONFIG || {};
+    if (cfg.apiKey && cfg.projectId) return cfg;
+    return null;
+  }
+
+  function initFirebaseIfConfigured() {
+    const cfg = getActiveConfig();
+    if (!cfg) return false;
+    if (typeof window.firebase === 'undefined' || !window.firebase.firestore) {
+      fbError = 'SDK Firebase belum termuat.';
+      return false;
+    }
+    try {
+      const app = window.firebase.apps && window.firebase.apps.length
+        ? window.firebase.apps[0]
+        : window.firebase.initializeApp(cfg);
+      fbDb = app.firestore();
+      fbReady = true;
+      fbError = '';
+      return true;
+    } catch (e) {
+      fbError = e?.message || 'Gagal menginisialisasi Firebase.';
+      fbReady = false;
+      return false;
+    }
+  }
+  initFirebaseIfConfigured();
+
+  // Pure JS SHA-256 so PIN hashing works on HTTP LAN & HTTPS Netlify alike
+  function sha256(str) {
+    const utf8 = unescape(encodeURIComponent(str));
+    const words = [];
+    for (let i = 0; i < utf8.length; i++) {
+      words[i >> 2] |= (utf8.charCodeAt(i) & 0xff) << (24 - (i % 4) * 8);
+    }
+    words[utf8.length >> 2] |= 0x80 << (24 - (utf8.length % 4) * 8);
+    words[(((utf8.length + 8) >> 6) << 4) + 15] = utf8.length * 8;
+
+    const K = [
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    ];
+    const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    const rotr = (n, x) => (x >>> n) | (x << (32 - n));
+    const W = new Array(64);
+
+    for (let i = 0; i < words.length; i += 16) {
+      let [a, b, c, d, e, f, g, h] = H;
+      for (let t = 0; t < 64; t++) {
+        if (t < 16) W[t] = words[i + t] | 0;
+        else {
+          const s0 = rotr(7, W[t - 15]) ^ rotr(18, W[t - 15]) ^ (W[t - 15] >>> 3);
+          const s1 = rotr(17, W[t - 2]) ^ rotr(19, W[t - 2]) ^ (W[t - 2] >>> 10);
+          W[t] = (W[t - 16] + s0 + W[t - 7] + s1) | 0;
+        }
+        const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+        const ch = (e & f) ^ ((~e) & g);
+        const temp1 = (h + S1 + ch + K[t] + W[t]) | 0;
+        const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const temp2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + temp1) | 0; d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    return H.map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');
+  }
+
+  const hashPin = pin => sha256('mq_salt_' + String(pin));
+  const cleanCode = raw => String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  const nowSec = () => Date.now() / 1000;
+  const calcStars = p => Object.values((p && p.islandStars) || {}).reduce((s, o) => s + Object.values(o || {}).reduce((a, b) => a + Number(b || 0), 0), 0);
+  const calcAcc = p => {
+    const ans = Number((p && p.totalAnswered) || 0);
+    const cor = Number((p && p.totalCorrect) || 0);
+    return ans > 0 ? Math.round((cor / ans) * 100) : 0;
+  };
+
+  async function apiJson(url, opts) {
+    const res = await fetch(url, opts);
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) throw new Error('NON_JSON_HOST');
+    const data = await res.json();
+    return { status: res.status, ok: res.ok && !!data.ok, data };
+  }
+
+  function prunePlayersMap(playersObj) {
+    const t = nowSec();
+    const out = {};
+    Object.entries(playersObj || {}).forEach(([k, v]) => {
+      if (v && t - Number(v.lastSeen || 0) <= PLAYER_TIMEOUT_SEC) out[k] = v;
+    });
+    return out;
+  }
+
+  function buildWorldSnapshot(rc, docData) {
+    const playersMap = prunePlayersMap(docData.players);
+    const players = Object.values(playersMap);
+    const studentCount = players.filter(p => p.role !== 'teacher').length;
+    const qz = docData.quiz || { status: 'waiting', topic: 'all', countdownEnd: 0, startedAt: 0, questions: [], results: {} };
+    const t = nowSec();
+    return {
+      ok: true,
+      roomCode: rc,
+      hostName: docData.hostName || 'Guru',
+      players,
+      studentCount,
+      chat: (docData.chat || []).slice(-35),
+      settings: docData.settings || { maxCapacity: 25, locked: false, announcement: 'Berkumpul di Plaza! Kuis Materi Akhir dimulai setelah semua siswa siap.' },
+      quiz: {
+        status: qz.status || 'waiting',
+        topic: qz.topic || 'all',
+        countdownLeft: qz.status === 'active' ? Math.max(0, Math.round((Number(qz.countdownEnd || 0) - t) * 100) / 100) : 0,
+        startedAt: Number(qz.startedAt || 0),
+        questions: qz.status === 'active' ? (qz.questions || []) : [],
+        results: qz.results || {}
+      }
+    };
+  }
+
+  function duelPublicView(duel, viewerKey) {
+    const qs = duel.questions || [];
+    const qIdx = Math.min(Math.max(0, Number(duel.round || 1) - 1), Math.max(0, qs.length - 1));
+    const mySlot = duel.p1?.key === viewerKey ? 'p1' : (duel.p2?.key === viewerKey ? 'p2' : '');
+    return {
+      id: duel.id,
+      roomCode: duel.roomCode,
+      status: duel.status,
+      p1: duel.p1,
+      p2: duel.p2 || null,
+      p1HP: duel.p1HP,
+      p2HP: duel.p2HP,
+      round: duel.round,
+      maxRounds: duel.maxRounds,
+      question: qs.length && duel.status === 'active' ? qs[qIdx] : null,
+      mySubmitted: !!(mySlot && duel.submissions && duel.submissions[mySlot]),
+      lastClash: duel.lastClash || null,
+      winner: duel.winner || '',
+      updatedAt: duel.updatedAt
+    };
+  }
+
+  window.mqApi = {
+    isFirebaseReady: () => fbReady,
+    getFirebaseError: () => fbError,
+    reinitFirebase: () => initFirebaseIfConfigured(),
+
+    async auth({ mode, name, pin, role, teacherCode, avatar }) {
+      const cleanName = String(name || '').trim();
+      const cleanPin = String(pin || '').trim();
+      const targetRole = role === 'teacher' ? 'teacher' : 'student';
+      const tCode = String(teacherCode || '').trim().toUpperCase();
+
+      if (cleanName.length < 2) return { ok: false, error: 'Nama minimal 2 karakter.' };
+      if (cleanPin.length < 4) return { ok: false, error: 'PIN / Password minimal 4 karakter.' };
+      if (targetRole === 'teacher' && !TEACHER_CODES.has(tCode)) {
+        return { ok: false, error: 'Kode Guru salah. Gunakan kode: GURU123' };
+      }
+
+      if (!fbReady) {
+        const res = await apiJson('/api/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode, name: cleanName, pin: cleanPin, role: targetRole, teacherCode: tCode, avatar })
+        });
+        return res.data;
+      }
+
+      const key = cleanName.toLowerCase();
+      const ref = fbDb.collection('mq_users').doc(key);
+      const snap = await ref.get();
+      const ts = Math.floor(Date.now() / 1000);
+      const pHash = hashPin(cleanPin);
+
+      if (mode === 'register') {
+        if (snap.exists) return { ok: false, error: 'Nama sudah terdaftar. Pilih tab Masuk atau gunakan nama lain.' };
+        const initProg = {
+          name: cleanName, avatar: avatar || 'penjelajah', role: targetRole,
+          coins: 0, totalCorrect: 0, totalAnswered: 0,
+          labsVisited: [], islandStars: {}, inventory: [],
+          equipped: { hat: '', cape: '', pet: '' },
+          badges: [], currentStreak: 0, bestStreak: 0, blitzBest: 0,
+          escapeCleared: [], marketServed: 0, marketBest: 0, customCleared: []
+        };
+        await ref.set({
+          usernameKey: key, displayName: cleanName, pinHash: pHash,
+          role: targetRole, avatar: avatar || 'penjelajah',
+          progress: initProg, lastActivity: 'Lobby', updatedAt: ts
+        });
+        return { ok: true, user: { usernameKey: key, name: cleanName, role: targetRole, avatar: avatar || 'penjelajah', progress: initProg } };
+      }
+
+      if (!snap.exists) return { ok: false, error: "Akun belum terdaftar. Pilih 'Daftar Baru' terlebih dahulu." };
+      const u = snap.data();
+      if (u.pinHash !== pHash) return { ok: false, error: 'PIN / Password salah.' };
+      const resolvedRole = targetRole === 'teacher' ? 'teacher' : (u.role || 'student');
+      if (targetRole === 'teacher' && u.role !== 'teacher') {
+        await ref.update({ role: 'teacher' });
+      }
+      const prog = Object.assign({}, u.progress || {}, { name: u.displayName || cleanName, role: resolvedRole });
+      return { ok: true, user: { usernameKey: key, name: u.displayName || cleanName, role: resolvedRole, avatar: u.avatar || 'penjelajah', progress: prog } };
+    },
+
+    async saveProgress({ name, progress, activity, roomCode }) {
+      const cleanName = String(name || '').trim();
+      if (!cleanName) return { ok: false };
+      if (!fbReady) {
+        return (await apiJson('/api/progress', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: cleanName, progress, activity })
+        })).data;
+      }
+      const key = cleanName.toLowerCase();
+      await fbDb.collection('mq_users').doc(key).set({
+        progress: progress || {},
+        avatar: (progress && progress.avatar) || 'penjelajah',
+        lastActivity: String(activity || 'Lobby').slice(0, 60),
+        updatedAt: Math.floor(Date.now() / 1000)
+      }, { merge: true });
+
+      const rc = cleanCode(roomCode);
+      if (rc) {
+        const rmRef = fbDb.collection('mq_rooms').doc(rc);
+        await rmRef.update({
+          [`players.${key}.activity`]: String(activity || 'Lobby').slice(0, 60),
+          [`players.${key}.stars`]: calcStars(progress),
+          [`players.${key}.coins`]: Number((progress && progress.coins) || 0),
+          [`players.${key}.accuracy`]: calcAcc(progress),
+          [`players.${key}.equipped`]: (progress && progress.equipped) || {},
+          [`players.${key}.lastSeen`]: nowSec()
+        }).catch(() => {});
+      }
+      return { ok: true };
+    },
+
+    async getLeaderboard() {
+      if (!fbReady) return (await apiJson('/api/leaderboard')).data;
+      const qs = await fbDb.collection('mq_users').where('role', '==', 'student').get();
+      const board = [];
+      qs.forEach(doc => {
+        const d = doc.data();
+        const p = d.progress || {};
+        const stars = calcStars(p);
+        const cor = Number(p.totalCorrect || 0);
+        const streak = Number(p.bestStreak || 0);
+        board.push({
+          usernameKey: d.usernameKey || doc.id,
+          name: d.displayName || doc.id,
+          avatar: d.avatar || 'penjelajah',
+          stars, totalCorrect: cor, accuracy: calcAcc(p), bestStreak: streak,
+          coins: Number(p.coins || 0),
+          equipped: typeof p.equipped === 'object' ? p.equipped : {},
+          score: stars * 100 + cor * 15 + streak * 10
+        });
+      });
+      board.sort((a, b) => (b.score - a.score) || (b.stars - a.stars) || (b.totalCorrect - a.totalCorrect));
+      return { ok: true, leaderboard: board.slice(0, 50) };
+    },
+
+    async getStudents() {
+      if (!fbReady) return (await apiJson('/api/students')).data;
+      const [uSnap, rSnap] = await Promise.all([
+        fbDb.collection('mq_users').where('role', '==', 'student').get(),
+        fbDb.collection('mq_rooms').get()
+      ]);
+      const onlineKeys = new Set();
+      rSnap.forEach(doc => {
+        const active = prunePlayersMap((doc.data() || {}).players);
+        Object.keys(active).forEach(k => onlineKeys.add(k));
+      });
+      const students = [];
+      uSnap.forEach(doc => {
+        const d = doc.data();
+        students.push({
+          usernameKey: d.usernameKey || doc.id,
+          name: d.displayName || doc.id,
+          avatar: d.avatar || 'penjelajah',
+          progress: d.progress || {},
+          lastActivity: d.lastActivity || 'Lobby',
+          updatedAt: Number(d.updatedAt || 0),
+          online: onlineKeys.has(d.usernameKey || doc.id)
+        });
+      });
+      students.sort((a, b) => b.updatedAt - a.updatedAt);
+      return { ok: true, students };
+    },
+
+    async worldRooms(hostName) {
+      if (!fbReady) return (await apiJson(`/api/world/rooms?host=${encodeURIComponent(hostName || '')}`)).data;
+      const hostKey = String(hostName || '').trim().toLowerCase();
+      const snap = await fbDb.collection('mq_rooms').get();
+      const rooms = [];
+      snap.forEach(doc => {
+        const d = doc.data();
+        if (hostKey && String(d.hostName || '').trim().toLowerCase() !== hostKey) return;
+        const active = prunePlayersMap(d.players);
+        const sc = Object.values(active).filter(p => p.role !== 'teacher').length;
+        rooms.push({
+          roomCode: doc.id,
+          hostName: d.hostName || 'Guru',
+          studentCount: sc,
+          maxCapacity: Number(d.settings?.maxCapacity || 25),
+          locked: !!d.settings?.locked,
+          createdAt: Number(d.createdAt || 0)
+        });
+      });
+      rooms.sort((a, b) => b.createdAt - a.createdAt);
+      return { ok: true, rooms: rooms.slice(0, 20) };
+    },
+
+    async worldCreateRoom({ roomCode, name, role, avatar, progress }) {
+      if (!fbReady) {
+        return (await apiJson('/api/world/create_room', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomCode, name, role, avatar, progress })
+        })).data;
+      }
+      if (role !== 'teacher' || !name) return { ok: false, error: 'Hanya Guru yang dapat membuat Room Open World.' };
+      let rc = cleanCode(roomCode);
+      if (rc && rc.length < 3) return { ok: false, error: 'Kode Room minimal 3 karakter.' };
+      if (!rc) rc = `KLS-${Math.floor(100 + Math.random() * 900)}`;
+
+      const ref = fbDb.collection('mq_rooms').doc(rc);
+      const snap = await ref.get();
+      const base = snap.exists ? snap.data() : {
+        hostName: name,
+        settings: { maxCapacity: 25, locked: false, announcement: 'Berkumpul di Plaza! Kuis Materi Akhir dimulai setelah semua siswa siap.' },
+        players: {}, chat: [],
+        quiz: { status: 'waiting', topic: 'all', countdownEnd: 0, startedAt: 0, questions: [], results: {} },
+        createdAt: Math.floor(Date.now() / 1000)
+      };
+      const key = name.toLowerCase();
+      const activePlayers = prunePlayersMap(base.players);
+      const existing = activePlayers[key] || {};
+      activePlayers[key] = {
+        usernameKey: key, name, role: 'teacher', avatar: avatar || 'penjelajah',
+        equipped: (progress && progress.equipped) || existing.equipped || {},
+        x: existing.x ?? 50, y: existing.y ?? 57,
+        activity: 'Membuka Room Kelas',
+        stars: calcStars(progress), coins: Number((progress && progress.coins) || 0), accuracy: calcAcc(progress),
+        emote: existing.emote || '', emoteAt: existing.emoteAt || 0, lastSeen: nowSec()
+      };
+      base.players = activePlayers;
+      await ref.set(base);
+      return buildWorldSnapshot(rc, base);
+    },
+
+    async worldJoin({ roomCode, name, role, avatar, activity, progress }) {
+      if (!fbReady) {
+        return (await apiJson('/api/world/join', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomCode, name, role, avatar, activity, progress })
+        })).data;
+      }
+      const rc = cleanCode(roomCode);
+      if (!rc) return { ok: false, error: 'Masukkan Kode Room Guru terlebih dahulu.' };
+      const ref = fbDb.collection('mq_rooms').doc(rc);
+      const snap = await ref.get();
+      if (!snap.exists) {
+        if (role === 'teacher') return this.worldCreateRoom({ roomCode: rc, name, role, avatar, progress });
+        return { ok: false, error: `Room '${rc}' tidak ditemukan. Minta kode yang benar dari Gurumu!` };
+      }
+      const docData = snap.data();
+      const key = name.toLowerCase();
+      const players = prunePlayersMap(docData.players);
+      const otherStudents = Object.entries(players).filter(([k, p]) => p.role !== 'teacher' && k !== key).length;
+      const settings = docData.settings || { maxCapacity: 25, locked: false };
+      if (role !== 'teacher') {
+        if (settings.locked) return { ok: false, error: `Room ${rc} sedang dikunci sementara oleh Guru.` };
+        if (otherStudents >= Number(settings.maxCapacity || 25)) return { ok: false, error: `Room ${rc} penuh!` };
+      }
+      const ex = players[key] || {};
+      players[key] = {
+        usernameKey: key, name, role, avatar: avatar || 'penjelajah',
+        equipped: (progress && progress.equipped) || ex.equipped || {},
+        x: ex.x ?? (role === 'teacher' ? 50 : 28 + Math.random() * 44),
+        y: ex.y ?? (role === 'teacher' ? 57 : 63 + Math.random() * 18),
+        activity: activity || 'Menunggu di Plaza',
+        stars: calcStars(progress), coins: Number((progress && progress.coins) || 0), accuracy: calcAcc(progress),
+        emote: ex.emote || '', emoteAt: ex.emoteAt || 0, lastSeen: nowSec()
+      };
+      docData.players = players;
+      await ref.update({ players });
+      return buildWorldSnapshot(rc, docData);
+    },
+
+    async worldState(roomCode, name) {
+      if (!fbReady) {
+        return (await apiJson(`/api/world/state?room=${encodeURIComponent(roomCode)}&name=${encodeURIComponent(name)}`)).data;
+      }
+      const rc = cleanCode(roomCode);
+      const ref = fbDb.collection('mq_rooms').doc(rc);
+      const snap = await ref.get();
+      if (!snap.exists) return { ok: false, error: 'Room tidak ditemukan.' };
+      const docData = snap.data();
+      const key = String(name || '').trim().toLowerCase();
+      if (key && docData.players && docData.players[key]) {
+        docData.players[key].lastSeen = nowSec();
+        await ref.update({ [`players.${key}.lastSeen`]: docData.players[key].lastSeen }).catch(() => {});
+      }
+      return buildWorldSnapshot(rc, docData);
+    },
+
+    async worldMove(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/world/move', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const rc = cleanCode(payload.roomCode);
+      const key = String(payload.name || '').trim().toLowerCase();
+      if (!rc || !key) return { ok: false };
+      const ref = fbDb.collection('mq_rooms').doc(rc);
+      const patch = { [`players.${key}.lastSeen`]: nowSec() };
+      if (payload.x !== undefined) patch[`players.${key}.x`] = Math.max(8, Math.min(92, Number(payload.x)));
+      if (payload.y !== undefined) patch[`players.${key}.y`] = Math.max(16, Math.min(88, Number(payload.y)));
+      if (payload.activity) patch[`players.${key}.activity`] = String(payload.activity).slice(0, 50);
+      if (payload.emote) {
+        patch[`players.${key}.emote`] = String(payload.emote).slice(0, 6);
+        patch[`players.${key}.emoteAt`] = nowSec();
+      }
+      if (payload.equipped) patch[`players.${key}.equipped`] = payload.equipped;
+      await ref.update(patch).catch(() => {});
+      return this.worldState(rc, payload.name);
+    },
+
+    async worldChat(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/world/chat', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const rc = cleanCode(payload.roomCode);
+      const ref = fbDb.collection('mq_rooms').doc(rc);
+      const entry = {
+        id: Date.now(), sender: payload.name, role: payload.role === 'teacher' ? 'teacher' : 'student',
+        text: String(payload.text || '').trim().slice(0, 120),
+        time: new Date().toTimeString().slice(0, 5)
+      };
+      let outSnap = null;
+      await fbDb.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists) return;
+        const d = doc.data();
+        const chat = [...(d.chat || []), entry].slice(-50);
+        tx.update(ref, { chat });
+        d.chat = chat;
+        outSnap = buildWorldSnapshot(rc, d);
+      });
+      return outSnap || { ok: false, error: 'Room tidak ditemukan.' };
+    },
+
+    async worldLeave(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/world/leave', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const rc = cleanCode(payload.roomCode);
+      const key = String(payload.name || '').trim().toLowerCase();
+      if (rc && key) {
+        await fbDb.collection('mq_rooms').doc(rc).update({
+          [`players.${key}`]: window.firebase.firestore.FieldValue.delete()
+        }).catch(() => {});
+      }
+      return { ok: true };
+    },
+
+    async worldAdmin(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/world/admin', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      if (payload.role !== 'teacher') return { ok: false, error: 'Khusus Guru.' };
+      const rc = cleanCode(payload.roomCode);
+      const ref = fbDb.collection('mq_rooms').doc(rc);
+      let outSnap = null;
+      await fbDb.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists) return;
+        const d = doc.data();
+        const settings = Object.assign({}, d.settings || {});
+        const qz = Object.assign({}, d.quiz || {});
+        let chat = [...(d.chat || [])];
+        let players = Object.assign({}, d.players || {});
+        if (payload.action === 'announce') settings.announcement = String(payload.value || '').slice(0, 160);
+        else if (payload.action === 'lock') settings.locked = !!payload.value;
+        else if (payload.action === 'capacity') settings.maxCapacity = Math.max(2, Math.min(50, Number(payload.value || 25)));
+        else if (payload.action === 'kick') delete players[String(payload.value || '').trim().toLowerCase()];
+        else if (payload.action === 'start_quiz') {
+          const val = payload.value || {};
+          const now = nowSec();
+          qz.status = 'active';
+          qz.topic = val.topic || 'all';
+          qz.startedAt = now;
+          qz.countdownEnd = now + Math.max(0, Math.min(10, Number(val.countdownSec || 3)));
+          qz.questions = (val.questions || []).slice(0, 20);
+          qz.results = {};
+          chat = [...chat, { id: Date.now(), sender: payload.name || 'Guru', role: 'teacher', text: 'Kuis Materi Akhir dimulai! Semangat semuanya!', time: new Date().toTimeString().slice(0, 5) }].slice(-50);
+        } else if (payload.action === 'reset_quiz') {
+          qz.status = 'waiting'; qz.countdownEnd = 0; qz.startedAt = 0; qz.questions = []; qz.results = {};
+          Object.values(players).forEach(p => { p.activity = 'Menunggu di Plaza'; });
+        }
+        tx.update(ref, { settings, quiz: qz, chat, players });
+        outSnap = buildWorldSnapshot(rc, Object.assign({}, d, { settings, quiz: qz, chat, players }));
+      });
+      return outSnap || { ok: false, error: 'Room tidak ditemukan.' };
+    },
+
+    async worldQuizProgress(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/world/quiz_progress', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const rc = cleanCode(payload.roomCode);
+      const key = String(payload.name || '').trim().toLowerCase();
+      const ref = fbDb.collection('mq_rooms').doc(rc);
+      const entry = {
+        name: payload.name, role: payload.role === 'teacher' ? 'teacher' : 'student',
+        avatar: payload.avatar || 'penjelajah',
+        answered: Number(payload.answered || 0), correct: Number(payload.correct || 0),
+        total: Number(payload.total || 8), score: Number(payload.score || 0),
+        finished: !!payload.finished, updatedAt: nowSec()
+      };
+      const patch = {
+        [`quiz.results.${key}`]: entry,
+        [`players.${key}.activity`]: entry.finished ? 'Selesai Kuis!' : `Soal ${Math.min(entry.answered + 1, entry.total)}/${entry.total}`,
+        [`players.${key}.lastSeen`]: nowSec()
+      };
+      await ref.update(patch).catch(() => {});
+      return this.worldState(rc, payload.name);
+    },
+
+    async duelState(roomCode, name) {
+      if (!fbReady) {
+        return (await apiJson(`/api/duel/state?room=${encodeURIComponent(roomCode)}&name=${encodeURIComponent(name)}`)).data;
+      }
+      const rc = cleanCode(roomCode);
+      const who = String(name || '').trim().toLowerCase();
+      const rmSnap = await fbDb.collection('mq_rooms').doc(rc).get();
+      if (!rmSnap.exists) return { ok: false, error: `Room '${rc}' tidak ditemukan.` };
+      const qSnap = await fbDb.collection('mq_duels').where('roomCode', '==', rc).get();
+      const t = nowSec();
+      const openDuels = [];
+      let myDuel = null;
+      qSnap.forEach(doc => {
+        const d = doc.data();
+        if (t - Number(d.updatedAt || 0) > 300) return;
+        const isMine = who && (d.p1?.key === who || d.p2?.key === who);
+        if (isMine && (!myDuel || Number(d.updatedAt) > Number(myDuel.updatedAt))) {
+          myDuel = duelPublicView(d, who);
+        }
+        if (d.status === 'waiting') {
+          openDuels.push({ id: d.id, p1Name: d.p1.name, p1Key: d.p1.key, p1Equipped: d.p1.equipped || {} });
+        }
+      });
+      return { ok: true, roomCode: rc, openDuels, myDuel };
+    },
+
+    async duelChallenge(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/duel/challenge', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const rc = cleanCode(payload.roomCode);
+      const rmSnap = await fbDb.collection('mq_rooms').doc(rc).get();
+      if (!rmSnap.exists) return { ok: false, error: `Room '${rc}' tidak ditemukan.` };
+      const key = String(payload.name || '').trim().toLowerCase();
+      const did = `d${Date.now() % 10000000}`;
+      const duel = {
+        id: did, roomCode: rc, status: 'waiting',
+        p1: { key, name: payload.name, avatar: payload.avatar || 'penjelajah', equipped: payload.equipped || {} },
+        p2: null, p1HP: 30, p2HP: 30, round: 1, maxRounds: 5,
+        questions: (payload.questions || []).slice(0, 8),
+        submissions: {}, lastClash: null, winner: '', updatedAt: nowSec()
+      };
+      await fbDb.collection('mq_duels').doc(did).set(duel);
+      return { ok: true, duel: duelPublicView(duel, key) };
+    },
+
+    async duelAccept(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/duel/accept', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const did = String(payload.duelId || '').trim();
+      const key = String(payload.name || '').trim().toLowerCase();
+      const ref = fbDb.collection('mq_duels').doc(did);
+      let resView = null, errMsg = '';
+      await fbDb.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists || doc.data().status !== 'waiting') { errMsg = 'Tantangan sudah diambil atau dibatalkan.'; return; }
+        const d = doc.data();
+        if (d.p1.key === key) { errMsg = 'Tidak bisa menantang diri sendiri.'; return; }
+        d.p2 = { key, name: payload.name, avatar: payload.avatar || 'penjelajah', equipped: payload.equipped || {} };
+        d.status = 'active'; d.round = 1; d.submissions = {}; d.updatedAt = nowSec();
+        tx.set(ref, d);
+        resView = duelPublicView(d, key);
+      });
+      if (errMsg) return { ok: false, error: errMsg };
+      return { ok: true, duel: resView };
+    },
+
+    async duelSubmit(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/duel/submit', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const did = String(payload.duelId || '').trim();
+      const key = String(payload.name || '').trim().toLowerCase();
+      const rnd = Number(payload.round || 0);
+      const ref = fbDb.collection('mq_duels').doc(did);
+      let resView = null, errMsg = '';
+      await fbDb.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists || doc.data().status !== 'active') { errMsg = 'Sesi duel tidak aktif.'; return; }
+        const duel = doc.data();
+        if (rnd !== duel.round) { resView = duelPublicView(duel, key); return; }
+        const slot = duel.p1?.key === key ? 'p1' : (duel.p2?.key === key ? 'p2' : '');
+        if (!slot) { errMsg = 'Bukan peserta duel ini.'; return; }
+        const qIdx = Math.min(rnd - 1, duel.questions.length - 1);
+        const q = duel.questions[qIdx];
+        duel.submissions = duel.submissions || {};
+        duel.submissions[slot] = { move: payload.moveId || 'lurus', ok: Number(payload.answerIdx) === Number(q.correct) };
+        duel.updatedAt = nowSec();
+        if (duel.submissions.p1 && duel.submissions.p2) {
+          const s1 = duel.submissions.p1, s2 = duel.submissions.p2;
+          const beats = { lurus: 'tackle', tackle: 'silang', silang: 'lurus' };
+          const d1 = s1.ok ? (beats[s1.move] === s2.move ? 10 : (s1.move === s2.move ? 6 : 4)) : 0;
+          const d2 = s2.ok ? (beats[s2.move] === s1.move ? 10 : (s2.move === s1.move ? 6 : 4)) : 0;
+          duel.p2HP = Math.max(0, duel.p2HP - d1);
+          duel.p1HP = Math.max(0, duel.p1HP - d2);
+          duel.lastClash = { round: rnd, p1Move: s1.move, p2Move: s2.move, p1Ok: s1.ok, p2Ok: s2.ok, p1Dmg: d1, p2Dmg: d2 };
+          duel.submissions = {};
+          duel.round += 1;
+          if (duel.p1HP <= 0 || duel.p2HP <= 0 || duel.round > duel.maxRounds) {
+            duel.status = 'done';
+            duel.winner = duel.p1HP > duel.p2HP ? duel.p1.key : (duel.p2HP > duel.p1HP ? duel.p2.key : 'draw');
+          }
+        }
+        tx.set(ref, duel);
+        resView = duelPublicView(duel, key);
+      });
+      if (errMsg) return { ok: false, error: errMsg };
+      return { ok: true, duel: resView };
+    },
+
+    async duelCancel({ roomCode, duelId }) {
+      if (!fbReady) {
+        return (await apiJson('/api/duel/cancel', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomCode, duelId })
+        })).data;
+      }
+      if (duelId) await fbDb.collection('mq_duels').doc(String(duelId)).delete().catch(() => {});
+      return { ok: true };
+    },
+
+    async getCustomQuizzes(code = '') {
+      const qc = cleanCode(code);
+      if (!fbReady) {
+        const url = qc ? `/api/custom_quizzes?code=${encodeURIComponent(qc)}` : '/api/custom_quizzes';
+        return (await apiJson(url)).data;
+      }
+      if (qc) {
+        const doc = await fbDb.collection('mq_quizzes').doc(qc).get();
+        if (!doc.exists) return { ok: false, error: `Kode tantangan '${qc}' tidak ditemukan.` };
+        return { ok: true, quiz: doc.data() };
+      }
+      const snap = await fbDb.collection('mq_quizzes').get();
+      const quizzes = [];
+      snap.forEach(doc => quizzes.push(doc.data()));
+      quizzes.sort((a, b) => (Number(!!b.inClassBank) - Number(!!a.inClassBank)) || (Number(b.createdAt || 0) - Number(a.createdAt || 0)));
+      const classBank = {
+        'bilangan-bulat': [], pecahan: [], himpunan: [], aljabar: [],
+        'persamaan-linear': [], pythagoras: [], statistika: [], peluang: [], aritmetika: []
+      };
+      quizzes.forEach(qz => {
+        if (!qz.inClassBank) return;
+        (qz.questions || []).forEach(q => {
+          const tp = classBank[q.topic] ? q.topic : (classBank[qz.topic] ? qz.topic : 'bilangan-bulat');
+          classBank[tp].push(q);
+        });
+      });
+      return { ok: true, quizzes: quizzes.slice(0, 60), classBank };
+    },
+
+    async createCustomQuiz(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/custom_quizzes/create', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const title = String(payload.title || '').trim().slice(0, 80);
+      if (title.length < 3) return { ok: false, error: 'Judul tantangan minimal 3 karakter.' };
+      const reqCode = cleanCode(payload.quizCode);
+      if (reqCode && reqCode.length < 3) return { ok: false, error: 'Kode tantangan minimal 3 karakter.' };
+      const authorName = String(payload.authorName || '').trim();
+      const authorKey = authorName.toLowerCase();
+      if (!authorKey) return { ok: false, error: 'Nama pembuat kosong.' };
+
+      const uDoc = await fbDb.collection('mq_users').doc(authorKey).get();
+      const actualRole = uDoc.exists ? uDoc.data().role : (payload.authorRole === 'teacher' ? 'teacher' : 'student');
+      const qc = reqCode || `KUZ-${Math.floor(100 + Math.random() * 900)}`;
+      const ref = fbDb.collection('mq_quizzes').doc(qc);
+      if (reqCode && (await ref.get()).exists) {
+        return { ok: false, error: `Kode '${reqCode}' sudah terpakai.` };
+      }
+      const quizObj = {
+        quizCode: qc,
+        title,
+        topic: payload.topic || 'all',
+        authorKey,
+        authorName: (uDoc.exists && uDoc.data().displayName) || authorName,
+        authorRole: actualRole,
+        inClassBank: actualRole === 'teacher' && !!payload.inClassBank,
+        questions: (payload.questions || []).slice(0, 15),
+        plays: [],
+        createdAt: Math.floor(Date.now() / 1000)
+      };
+      await ref.set(quizObj);
+      return { ok: true, quiz: quizObj };
+    },
+
+    async playCustomQuiz({ quizCode, name, score, total }) {
+      if (!fbReady) {
+        return (await apiJson('/api/custom_quizzes/play', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ quizCode, name, score, total })
+        })).data;
+      }
+      const qc = cleanCode(quizCode);
+      const ref = fbDb.collection('mq_quizzes').doc(qc);
+      let updated = null;
+      await fbDb.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists) return;
+        const d = doc.data();
+        const key = String(name || '').trim().toLowerCase();
+        const plays = (d.plays || []).filter(p => String(p.key || '').toLowerCase() !== key);
+        plays.unshift({ key, name, score: Number(score || 0), total: Number(total || 1), playedAt: Math.floor(Date.now() / 1000) });
+        d.plays = plays.slice(0, 50);
+        tx.update(ref, { plays: d.plays });
+        updated = d;
+      });
+      return updated ? { ok: true, quiz: updated } : { ok: false, error: 'Kuis tidak ditemukan.' };
+    },
+
+    async deleteCustomQuiz({ quizCode, name, role }) {
+      if (!fbReady) {
+        return (await apiJson('/api/custom_quizzes/delete', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ quizCode, name, role })
+        })).data;
+      }
+      const qc = cleanCode(quizCode);
+      const ref = fbDb.collection('mq_quizzes').doc(qc);
+      const doc = await ref.get();
+      if (!doc.exists) return { ok: false, error: 'Kuis tidak ditemukan.' };
+      const reqKey = String(name || '').trim().toLowerCase();
+      const uDoc = await fbDb.collection('mq_users').doc(reqKey).get();
+      const isTeacher = (uDoc.exists && uDoc.data().role === 'teacher') || role === 'teacher';
+      if (doc.data().authorKey !== reqKey && !isTeacher) {
+        return { ok: false, error: 'Hanya pembuat atau Guru yang dapat menghapus tantangan ini.' };
+      }
+      await ref.delete();
+      return { ok: true };
+    }
+  };
+})();

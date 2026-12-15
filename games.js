@@ -1,0 +1,2875 @@
+// ═══════════════════════════════════════════════════════════════════
+// MathQuest: Ular Tangga Matematika, Arena Duel, Kota & Kalkulator
+// ═══════════════════════════════════════════════════════════════════
+
+// ── 1. ULAR TANGGA MATEMATIKA (30-Tile Board Game + Hop Animation) ─
+let snakesState = {
+  runId: 0,
+  vsBot: true,
+  turn: 'player', // 'player' | 'bot'
+  playerPos: 1,
+  botPos: 1,
+  dice: 1,
+  rolling: false,
+  movingWho: null, // 'player' | 'bot' | null
+  steppingTile: 0,
+  log: 'Lempar dadu untuk memulai perjalanan menuju Petak 30!',
+  pendingChallenge: null, // { type: 'ladder'|'snake', from, to, q }
+  winner: null
+};
+let snakesSpinIv = null;
+let snakesWaitTo = null;
+
+function stopSnakesTimers() {
+  snakesState.runId = (snakesState.runId || 0) + 1;
+  if (snakesSpinIv) { clearInterval(snakesSpinIv); snakesSpinIv = null; }
+  if (snakesWaitTo) { clearTimeout(snakesWaitTo); snakesWaitTo = null; }
+  snakesState.rolling = false;
+  snakesState.movingWho = null;
+  snakesState.steppingTile = 0;
+}
+
+function resetSnakes(vsBot = snakesState.vsBot) {
+  stopSnakesTimers();
+  snakesState = {
+    runId: snakesState.runId + 1,
+    vsBot,
+    turn: 'player',
+    playerPos: 1,
+    botPos: 1,
+    dice: 1,
+    rolling: false,
+    movingWho: null,
+    steppingTile: 0,
+    log: 'Lempar dadu untuk memulai perjalanan menuju Petak 30!',
+    pendingChallenge: null,
+    winner: null
+  };
+  if (typeof render === 'function') render();
+}
+
+function tileCoords(tileNum) {
+  const idx = tileNum - 1;
+  const rowFromBottom = Math.floor(idx / 6);
+  const colInRow = idx % 6;
+  const col = rowFromBottom % 2 === 0 ? colInRow : 5 - colInRow;
+  const rowFromTop = 4 - rowFromBottom;
+  return {
+    xPct: ((col + 0.5) / 6) * 100,
+    yPct: ((rowFromTop + 0.5) / 5) * 100
+  };
+}
+
+function renderSnakesLadders() {
+  const ss = snakesState;
+  const cfg = GAME_DATA.snakesBoard;
+
+  // Build 30 cells top-to-bottom (rowFromTop 0..4)
+  const cells = [];
+  for (let rTop = 0; rTop < 5; rTop++) {
+    const rBot = 4 - rTop;
+    for (let c = 0; c < 6; c++) {
+      const colInRow = rBot % 2 === 0 ? c : 5 - c;
+      const num = rBot * 6 + colInRow + 1;
+      const hasLadder = cfg.ladders[num];
+      const hasSnake = cfg.snakes[num];
+      const hasTreasure = cfg.treasures.includes(num);
+      const isEnd = num === 30;
+      const pHere = ss.playerPos === num;
+      const bHere = ss.vsBot && ss.botPos === num;
+
+      let badge = '';
+      if (isEnd) badge = '👑';
+      else if (hasLadder) badge = `🪜→${hasLadder}`;
+      else if (hasSnake) badge = `🐍→${hasSnake}`;
+      else if (hasTreasure) badge = '🪙';
+
+      cells.push(`
+        <div class="sl-cell ${hasLadder ? 'is-ladder' : ''} ${hasSnake ? 'is-snake' : ''} ${isEnd ? 'is-goal' : ''} ${ss.steppingTile === num ? 'is-step' : ''}">
+          <span class="sl-num tnum">${num}</span>
+          ${badge ? `<span class="sl-tag">${badge}</span>` : ''}
+          <div class="sl-tokens">
+            ${pHere ? `<span class="sl-tok player ${ss.movingWho === 'player' ? 'hopping' : ''}" data-lbl="KAMU" title="Kamu">${state.avatarIcon}</span>` : ''}
+            ${bHere ? `<span class="sl-tok bot ${ss.movingWho === 'bot' ? 'hopping' : ''}" data-lbl="BOT" title="Bot Ksatria">🤖</span>` : ''}
+          </div>
+        </div>`);
+    }
+  }
+
+  // SVG connectors for Ladders & Snakes
+  const ladderSvg = Object.entries(cfg.ladders).map(([from, to]) => {
+    const a = tileCoords(Number(from));
+    const b = tileCoords(Number(to));
+    return `<line x1="${a.xPct * 6}" y1="${a.yPct * 5}" x2="${b.xPct * 6}" y2="${b.yPct * 5}" stroke="#16a34a" stroke-width="10" stroke-linecap="round" stroke-dasharray="10 8" opacity="0.65"/>`;
+  }).join('');
+
+  const snakeSvg = Object.entries(cfg.snakes).map(([from, to]) => {
+    const a = tileCoords(Number(from));
+    const b = tileCoords(Number(to));
+    const mx = (a.xPct * 6 + b.xPct * 6) / 2 + 24;
+    const my = (a.yPct * 5 + b.yPct * 5) / 2;
+    return `<path d="M ${a.xPct * 6} ${a.yPct * 5} Q ${mx} ${my} ${b.xPct * 6} ${b.yPct * 5}" fill="none" stroke="#dc2626" stroke-width="8" stroke-linecap="round" opacity="0.6"/>`;
+  }).join('');
+
+  const diceFaces = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="sl-layout">
+        <div class="panel sl-board-panel">
+          <div class="sl-board-wrap">
+            <svg class="sl-overlay-svg" viewBox="0 0 600 500" preserveAspectRatio="none">
+              ${ladderSvg}
+              ${snakeSvg}
+            </svg>
+            <div class="sl-grid">${cells.join('')}</div>
+          </div>
+        </div>
+
+        <aside class="panel sl-side">
+          <h2 class="gh wood" style="font-size:1.75rem">🎲 Ular Tangga</h2>
+          <p style="font-size:0.9rem;color:var(--ink-soft)">
+            Capai <b>Petak 30</b> lebih dulu! Mendarat di <b>Tangga (🪜)</b> dan jawab benar untuk naik; jawab benar di <b>Ular (🐍)</b> agar tidak meluncur turun!
+          </p>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="gbtn gbtn-sm ${ss.vsBot ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes(true)">🤖 Lawan Bot</button>
+            <button class="gbtn gbtn-sm ${!ss.vsBot ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes(false)">🧭 Mode Solo</button>
+          </div>
+
+          <div class="sl-status-box">
+            <div>${state.avatarIcon} <b>${esc(state.name)}</b>: Petak <b class="tnum">${ss.playerPos}/30</b></div>
+            ${ss.vsBot ? `<div>🤖 <b>Bot Penjelajah</b>: Petak <b class="tnum">${ss.botPos}/30</b></div>` : ''}
+          </div>
+
+          <div class="sl-dice-area">
+            <div class="sl-dice ${ss.rolling ? 'spin' : ''}">${diceFaces[(ss.dice - 1) % 6]}</div>
+            <button class="gbtn gbtn-gold gbtn-lg gbtn-full"
+              onclick="rollSnakesDice()"
+              ${ss.rolling || ss.movingWho || ss.turn !== 'player' || ss.pendingChallenge || ss.winner ? 'disabled' : ''}>
+              ${ss.winner ? 'Selesai!' : (ss.rolling ? 'Mengocok…' : (ss.movingWho ? 'Melompat…' : '🎲 Lempar Dadu!'))}
+            </button>
+          </div>
+
+          <div class="sl-log">${ss.log}</div>
+
+          ${ss.winner ? `
+            <button class="gbtn gbtn-green gbtn-full" onclick="resetSnakes(snakesState.vsBot)">🔄 Main Lagi</button>` : ''}
+        </aside>
+      </div>
+
+      ${ss.pendingChallenge ? renderSnakesModal() : ''}
+    </div>`;
+}
+
+function renderSnakesModal() {
+  const ch = snakesState.pendingChallenge;
+  const q = ch.q;
+  const isLadder = ch.type === 'ladder';
+  return `
+    <div class="modal-backdrop">
+      <div class="panel modal-card" style="gap:12px">
+        <h2 style="font-family:var(--f-display);color:${isLadder ? '#15803d' : '#b91c1c'};font-size:1.5rem">
+          ${isLadder ? `🪜 Tangga Menuju Petak ${ch.to}!` : `🐍 Serangan Ular di Petak ${ch.from}!`}
+        </h2>
+        <p style="font-size:0.94rem">
+          ${isLadder
+            ? 'Jawab soal ini dengan BENAR untuk langsung memanjat tangga!'
+            : `Jawab dengan BENAR untuk bertahan, atau kamu meluncur turun ke Petak ${ch.to}!`}
+        </p>
+        <div class="q-box">${formatMathHTML(q.text)}</div>
+        <div class="opts-grid">
+          ${q.options.map((opt, i) => `
+            <button class="opt-btn" onclick="answerSnakesChallenge(${i})">
+              <span class="opt-key">${LABELS[i]}</span>
+              <span>${formatMathHTML(opt)}</span>
+            </button>`).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
+function hopSnakesToken(who, fromPos, toPos, runId, onDone) {
+  let cur = fromPos;
+  if (cur >= toPos) {
+    snakesState.movingWho = null;
+    snakesState.steppingTile = 0;
+    onDone();
+    return;
+  }
+  const stepNext = () => {
+    if (runId !== snakesState.runId || currentPage !== 'snakes') {
+      snakesState.movingWho = null;
+      snakesState.steppingTile = 0;
+      return;
+    }
+    cur++;
+    snakesState.movingWho = who;
+    snakesState.steppingTile = cur;
+    if (who === 'player') snakesState.playerPos = cur;
+    else snakesState.botPos = cur;
+    audio.play('hop');
+    render();
+    if (cur < toPos) {
+      snakesWaitTo = setTimeout(stepNext, 220);
+    } else {
+      snakesWaitTo = setTimeout(() => {
+        if (runId !== snakesState.runId || currentPage !== 'snakes') return;
+        snakesState.movingWho = null;
+        snakesState.steppingTile = 0;
+        onDone();
+      }, 240);
+    }
+  };
+  snakesWaitTo = setTimeout(stepNext, 140);
+}
+
+function rollSnakesDice() {
+  if (snakesState.rolling || snakesState.movingWho || snakesState.turn !== 'player' || snakesState.winner || snakesState.pendingChallenge) return;
+  const runId = snakesState.runId;
+  if (snakesSpinIv) { clearInterval(snakesSpinIv); snakesSpinIv = null; }
+  snakesState.rolling = true;
+  audio.play('click');
+  render();
+
+  let ticks = 0;
+  snakesSpinIv = setInterval(() => {
+    if (runId !== snakesState.runId || currentPage !== 'snakes') {
+      clearInterval(snakesSpinIv);
+      snakesSpinIv = null;
+      snakesState.rolling = false;
+      return;
+    }
+    snakesState.dice = Math.floor(Math.random() * 6) + 1;
+    render();
+    if (++ticks >= 4) {
+      clearInterval(snakesSpinIv);
+      snakesSpinIv = null;
+      const roll = Math.floor(Math.random() * 6) + 1;
+      snakesState.dice = roll;
+      snakesState.rolling = false;
+      const startPos = snakesState.playerPos;
+      const target = Math.min(30, startPos + roll);
+      snakesState.log = `🎲 Dadu ${roll}! Kamu melompat ${target - startPos} petak menuju Petak ${target}…`;
+      render();
+
+      hopSnakesToken('player', startPos, target, runId, () => {
+        if (runId !== snakesState.runId || currentPage !== 'snakes') return;
+        const cfg = GAME_DATA.snakesBoard;
+        if (target === 30) {
+          snakesState.winner = 'player';
+          snakesState.log = `🎉 Dadu ${roll}! Kamu mencapai Petak 30 dan MENANG! (+120 Koin)`;
+          state.addCoins(120);
+          audio.play('victory');
+          createConfetti(42);
+          render();
+          return;
+        }
+        if (cfg.treasures.includes(target)) {
+          state.addCoins(25);
+          audio.play('coin');
+          snakesState.log = `🎲 Dadu ${roll}! Mendarat di Petak Harta Karun ${target} (+25 Koin)!`;
+        } else {
+          snakesState.log = `🎲 Dadu ${roll}! Kamu tiba di Petak ${target}.`;
+        }
+        if (cfg.ladders[target]) {
+          const islId = rand(islands).id;
+          snakesState.pendingChallenge = { type: 'ladder', from: target, to: cfg.ladders[target], q: window.generateQuestion(islId) };
+          render();
+          return;
+        }
+        if (cfg.snakes[target]) {
+          const islId = rand(islands).id;
+          snakesState.pendingChallenge = { type: 'snake', from: target, to: cfg.snakes[target], q: window.generateQuestion(islId) };
+          render();
+          return;
+        }
+        endPlayerSnakesTurn(runId);
+      });
+    }
+  }, 85);
+}
+
+function answerSnakesChallenge(idx) {
+  const ch = snakesState.pendingChallenge;
+  if (!ch || snakesState.movingWho || snakesState.winner) return;
+  const runId = snakesState.runId;
+  const ok = idx === ch.q.correct;
+  snakesState.pendingChallenge = null;
+
+  state.totalAnswered++;
+  if (ok) {
+    state.totalCorrect++;
+    audio.play('correct');
+    createConfetti(18);
+    if (ch.type === 'ladder') {
+      snakesState.playerPos = ch.to;
+      state.addCoins(30);
+      snakesState.log = `✅ Benar! Kamu memanjat tangga ke Petak ${ch.to}! (+30 Koin)`;
+    } else {
+      state.addCoins(20);
+      snakesState.log = `✅ Tangkisan sukses! Kamu tetap aman di Petak ${ch.from}! (+20 Koin)`;
+    }
+  } else {
+    audio.play('wrong');
+    if (ch.type === 'ladder') {
+      snakesState.log = `❌ Kurang tepat (${ch.q.explanation}). Gagal memanjat, tetap di Petak ${ch.from}.`;
+    } else {
+      snakesState.playerPos = ch.to;
+      snakesState.log = `❌ Meleset (${ch.q.explanation}). Kamu meluncur ke Petak ${ch.to}!`;
+    }
+  }
+  state.save();
+  endPlayerSnakesTurn(runId);
+}
+
+function endPlayerSnakesTurn(runId = snakesState.runId) {
+  if (!snakesState.vsBot || snakesState.winner) {
+    render();
+    return;
+  }
+  snakesState.turn = 'bot';
+  render();
+
+  snakesWaitTo = setTimeout(() => {
+    if (runId !== snakesState.runId || currentPage !== 'snakes') return;
+    const bRoll = Math.floor(Math.random() * 6) + 1;
+    const bStart = snakesState.botPos;
+    const bLand = Math.min(30, bStart + bRoll);
+    hopSnakesToken('bot', bStart, bLand, runId, () => {
+      if (runId !== snakesState.runId || currentPage !== 'snakes') return;
+      const cfg = GAME_DATA.snakesBoard;
+      let bFinal = bLand;
+      let note = `🤖 Bot melempar dadu ${bRoll} → Petak ${bLand}.`;
+      if (cfg.ladders[bLand] && Math.random() < 0.65) {
+        bFinal = cfg.ladders[bLand];
+        note = `🤖 Bot melempar ${bRoll} dan memanjat tangga ke Petak ${bFinal}!`;
+      } else if (cfg.snakes[bLand] && Math.random() < 0.55) {
+        bFinal = cfg.snakes[bLand];
+        note = `🤖 Bot melempar ${bRoll} lalu tergelincir ular ke Petak ${bFinal}!`;
+      }
+      snakesState.botPos = bFinal;
+      snakesState.log = `${snakesState.log}<br>${note}`;
+      if (bFinal === 30) {
+        snakesState.winner = 'bot';
+        snakesState.log += '<br>🤖 Bot mencapai Petak 30 lebih dulu! Ayo balas di ronde berikutnya!';
+        audio.play('wrong');
+      } else {
+        snakesState.turn = 'player';
+      }
+      render();
+    });
+  }, 420);
+}
+
+// ── 2. ARENA DUEL STRATEGI (Bot Guru & Duel Cepat 1v1 Room) ───────
+let duelState = { active: false };
+let duelModeTab = 'bot'; // 'bot' | 'pvp'
+let duelPollTimer = null;
+let pvpState = {
+  roomCode: '', openDuels: [], myDuel: null, lastClashRound: 0,
+  chosenMove: 'lurus', clashActive: false, clashCache: null, rewardedId: '', error: ''
+};
+const DUEL_MOVES = [
+  { id: 'lurus', name: 'Tebasan Lurus', icon: '🗡️', beats: 'tackle' },
+  { id: 'tackle', name: 'Tackle Perisai', icon: '🛡️', beats: 'silang' },
+  { id: 'silang', name: 'Tebasan Silang', icon: '⚔️', beats: 'lurus' }
+];
+
+const duelImgCache = {};
+function getDuelSprite(src) {
+  if (!duelImgCache[src]) {
+    const im = new Image();
+    im.src = src;
+    duelImgCache[src] = im;
+  }
+  return duelImgCache[src];
+}
+getDuelSprite('assets/bg-arena.jpg');
+getDuelSprite('assets/fighter-hero.png');
+
+let duelAnim = {
+  rafId: null, clashing: false, startMs: 0, dur: 1350,
+  pDmg: 0, bDmg: 0, pMove: 'lurus', bMove: 'lurus',
+  leftSrc: 'assets/fighter-hero.png', rightSrc: 'assets/fighter-bulat.png',
+  leftName: '', rightName: '', leftEq: {}, rightEq: {}, doneState: '',
+  sparks: []
+};
+
+function stopDuelCanvas() {
+  if (duelAnim.rafId) { cancelAnimationFrame(duelAnim.rafId); duelAnim.rafId = null; }
+}
+
+function stopDuelPolling() {
+  if (duelPollTimer) { clearInterval(duelPollTimer); duelPollTimer = null; }
+  stopDuelCanvas();
+  if (duelState.active && duelState.phase === 'done') {
+    duelState.active = false;
+  }
+}
+
+function triggerDuelClash(pDmg, bDmg, pMove = 'lurus', bMove = 'lurus') {
+  duelAnim.clashing = true;
+  duelAnim.startMs = performance.now();
+  duelAnim.pDmg = pDmg;
+  duelAnim.bDmg = bDmg;
+  duelAnim.pMove = pMove;
+  duelAnim.bMove = bMove;
+  duelAnim.sparks = Array.from({ length: 28 }, (_, i) => ({
+    x: 410 + (Math.random() - 0.5) * 40,
+    y: 120 + (Math.random() - 0.5) * 50,
+    vx: (Math.random() - 0.5) * 460,
+    vy: -60 - Math.random() * 240,
+    life: 1,
+    color: i % 2 === 0 ? '#fde047' : '#38bdf8',
+    delay: i < 14 ? 0.23 : 0.58
+  }));
+}
+
+function syncDuelStageCanvas(cfg) {
+  Object.assign(duelAnim, cfg);
+  const canvas = $('#duelCanvas');
+  if (!canvas) return;
+  stopDuelCanvas();
+  let lastTs = performance.now();
+  const loop = now => {
+    const cv = $('#duelCanvas');
+    if (!cv || currentPage !== 'duel') { duelAnim.rafId = null; return; }
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+    lastTs = now;
+    drawDuelStage(cv, now, dt);
+    duelAnim.rafId = requestAnimationFrame(loop);
+  };
+  duelAnim.rafId = requestAnimationFrame(loop);
+}
+
+function drawDuelSlashFx(ctx, cx, cy, moveId, prog, isEnemy) {
+  if (prog <= 0 || prog >= 1) return;
+  const col = isEnemy ? '#ef4444' : (moveId === 'tackle' ? '#38bdf8' : '#fde047');
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  ctx.globalAlpha = Math.sin(prog * Math.PI);
+  ctx.translate(cx, cy);
+  if (isEnemy) ctx.scale(-1, 1);
+
+  if (moveId === 'tackle') {
+    const r = 34 + prog * 68;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 8 * (1 - prog * 0.5);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, -Math.PI * 0.55, Math.PI * 0.55);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (moveId === 'silang') {
+    ctx.strokeStyle = col;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 10 * (1 - prog * 0.45);
+    const len = 72 * Math.min(1, prog * 2.1);
+    ctx.beginPath();
+    ctx.moveTo(-len, -len * 0.75); ctx.lineTo(len, len * 0.75);
+    ctx.moveTo(-len, len * 0.75); ctx.lineTo(len, -len * 0.75);
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = col;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 12 * (1 - prog * 0.45);
+    ctx.beginPath();
+    ctx.arc(-18, 0, 82, -Math.PI * 0.42, -Math.PI * 0.42 + prog * Math.PI * 0.92);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawDuelFighterSprite(ctx, img, x, floorY, height, facing, opts) {
+  const { rot = 0, scX = 1, scY = 1, alpha = 1, flash = false, eq = {} } = opts || {};
+  ctx.save();
+  ctx.translate(x, floorY);
+  ctx.globalAlpha = alpha;
+
+  // Ground contact shadow
+  ctx.fillStyle = 'rgba(6, 12, 22, 0.55)';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 48 * scX, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Optional equipped Starlight Cape aura
+  if (eq && eq.cape === 'cape-star') {
+    ctx.save();
+    const gr = ctx.createRadialGradient(0, -height * 0.48, 12, 0, -height * 0.48, 95);
+    gr.addColorStop(0, 'rgba(56, 189, 248, 0.48)');
+    gr.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    ctx.fillStyle = gr;
+    ctx.beginPath();
+    ctx.arc(0, -height * 0.48, 95, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.rotate(rot);
+  ctx.scale(facing * scX, scY);
+
+  if (img && img.complete && img.naturalWidth > 0) {
+    const w = (img.naturalWidth / img.naturalHeight) * height;
+    ctx.drawImage(img, -w / 2, -height, w, height);
+    if (flash) {
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+      ctx.beginPath();
+      ctx.ellipse(0, -height * 0.5, w * 0.35, height * 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // Hat crest / Pet companion floating alongside full-body fighter
+  if (eq && eq.hat === 'hat-gold') {
+    ctx.save();
+    ctx.font = '20px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('✨', x + facing * 14, floorY - height - 4);
+    ctx.restore();
+  }
+  const pet = petIconFromEq(eq);
+  if (pet) {
+    const px = x - facing * 64;
+    const py = floorY - height * 0.65 + Math.sin(performance.now() * 0.0045) * 6;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 253, 247, 0.92)';
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(px, py, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pet, px, py + 1);
+    ctx.restore();
+  }
+}
+
+function drawDuelStage(canvas, nowMs, dt) {
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const floorY = 246, figH = 196;
+  const tSec = nowMs / 1000;
+
+  let tNorm = 0;
+  if (duelAnim.clashing) {
+    tNorm = Math.min(1, (nowMs - duelAnim.startMs) / duelAnim.dur);
+    if (tNorm >= 1) duelAnim.clashing = false;
+  }
+
+  // Camera impact shake on strikes
+  let shakeX = 0, shakeY = 0;
+  const hit1 = duelAnim.clashing && tNorm >= 0.22 && tNorm <= 0.36 && duelAnim.pDmg > 0;
+  const hit2 = duelAnim.clashing && tNorm >= 0.56 && tNorm <= 0.70 && duelAnim.bDmg > 0;
+  if (hit1 || hit2) {
+    shakeX = (Math.random() - 0.5) * 10;
+    shakeY = (Math.random() - 0.5) * 7;
+  }
+
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
+
+  // 1. Arena Backdrop + Atmospheric Floor
+  const bg = getDuelSprite('assets/bg-arena.jpg');
+  if (bg.complete && bg.naturalWidth > 0) {
+    ctx.drawImage(bg, -12, -8, W + 24, H + 16);
+  } else {
+    ctx.fillStyle = '#0c2738';
+    ctx.fillRect(0, 0, W, H);
+  }
+  const vig = ctx.createLinearGradient(0, 0, 0, H);
+  vig.addColorStop(0, 'rgba(6, 18, 28, 0.35)');
+  vig.addColorStop(0.65, 'rgba(6, 18, 28, 0.08)');
+  vig.addColorStop(1, 'rgba(6, 18, 28, 0.72)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, H);
+
+  // Compute Fighter Choreography (Idle vs 2-Beat Shadow Fight Clash!)
+  let lx = 210, rx = 590;
+  let lRot = Math.sin(tSec * 2.2) * 0.025, rRot = -Math.sin(tSec * 2.2 + 1) * 0.025;
+  let lScX = 1, lScY = 1 + Math.sin(tSec * 3.1) * 0.018;
+  let rScX = 1, rScY = 1 + Math.sin(tSec * 3.1 + 1.4) * 0.018;
+  let lAlpha = 1, rAlpha = 1, lFlash = false, rFlash = false;
+  let popLeft = '', popRight = '', popLeftY = 0, popRightY = 0;
+
+  if (duelAnim.clashing) {
+    if (tNorm < 0.48) {
+      const p = tNorm / 0.48;
+      if (p < 0.45) {
+        const dash = p / 0.45;
+        lx = 210 + 165 * dash;
+        rx = 590 - 75 * dash;
+        lRot = 0.16 * dash;
+      } else {
+        const rec = (p - 0.45) / 0.55;
+        lx = 375 - 155 * rec;
+        lRot = 0.16 * (1 - rec);
+        if (duelAnim.pDmg > 0) {
+          rx = 515 + Math.sin(rec * Math.PI) * 55;
+          rRot = Math.sin(rec * Math.PI) * 0.22;
+          rFlash = rec < 0.45;
+          popRight = `-${duelAnim.pDmg} HP!`;
+          popRightY = rec * 34;
+        } else {
+          rx = 515 + rec * 55;
+          popRight = '🛡️ TANGKIS!';
+          popRightY = rec * 28;
+        }
+      }
+    } else if (tNorm < 0.90) {
+      const p = (tNorm - 0.48) / 0.42;
+      if (p < 0.42) {
+        const dash = p / 0.42;
+        rx = 590 - 175 * dash;
+        lx = 220 + 45 * dash;
+        rRot = -0.16 * dash;
+      } else {
+        const rec = (p - 0.42) / 0.58;
+        rx = 415 + 175 * rec;
+        rRot = -0.16 * (1 - rec);
+        if (duelAnim.bDmg > 0) {
+          lx = 265 - Math.sin(rec * Math.PI) * 55;
+          lRot = -Math.sin(rec * Math.PI) * 0.22;
+          lFlash = rec < 0.45;
+          popLeft = `-${duelAnim.bDmg} HP!`;
+          popLeftY = rec * 34;
+        } else {
+          lx = 265 - rec * 55;
+          popLeft = '🛡️ TANGKIS!';
+          popLeftY = rec * 28;
+        }
+      }
+    } else {
+      const p = (tNorm - 0.90) / 0.10;
+      lx = 210 + (1 - p) * 5;
+      rx = 590 - (1 - p) * 5;
+    }
+  } else if (duelAnim.doneState === 'win') {
+    rAlpha = 0.55; rScY = 0.86; rRot = 0.22;
+  } else if (duelAnim.doneState === 'lose') {
+    lAlpha = 0.55; lScY = 0.86; lRot = -0.22;
+  }
+
+  const leftImg = getDuelSprite(duelAnim.leftSrc);
+  const rightImg = getDuelSprite(duelAnim.rightSrc);
+
+  // Dash speed afterimages
+  if (duelAnim.clashing && tNorm < 0.24) {
+    drawDuelFighterSprite(ctx, leftImg, lx - 38, floorY, figH, 1, { rot: lRot, alpha: 0.25 });
+    drawDuelFighterSprite(ctx, leftImg, lx - 72, floorY, figH, 1, { rot: lRot, alpha: 0.12 });
+  }
+  if (duelAnim.clashing && tNorm >= 0.48 && tNorm < 0.68) {
+    drawDuelFighterSprite(ctx, rightImg, rx + 38, floorY, figH, -1, { rot: rRot, alpha: 0.25 });
+  }
+
+  // Draw Left Hero & Right Opponent Full-Body 3D Sprites
+  drawDuelFighterSprite(ctx, leftImg, lx, floorY, figH, 1, { rot: lRot, scX: lScX, scY: lScY, alpha: lAlpha, flash: lFlash, eq: duelAnim.leftEq });
+  drawDuelFighterSprite(ctx, rightImg, rx, floorY, figH, -1, { rot: rRot, scX: rScX, scY: rScY, alpha: rAlpha, flash: rFlash, eq: duelAnim.rightEq });
+
+  // Draw Slash / Shield FX Burst
+  if (duelAnim.clashing) {
+    if (tNorm >= 0.20 && tNorm <= 0.46) {
+      drawDuelSlashFx(ctx, 435, 130, duelAnim.pMove, (tNorm - 0.20) / 0.26, false);
+    }
+    if (tNorm >= 0.54 && tNorm <= 0.80) {
+      drawDuelSlashFx(ctx, 355, 130, duelAnim.bMove, (tNorm - 0.54) / 0.26, true);
+    }
+  }
+
+  // Draw Flying Combat Sparks
+  duelAnim.sparks.forEach(sp => {
+    if (!duelAnim.clashing || tNorm < sp.delay) return;
+    sp.x += sp.vx * dt;
+    sp.y += sp.vy * dt;
+    sp.vy += 520 * dt;
+    sp.life = Math.max(0, sp.life - dt * 1.9);
+    if (sp.life <= 0) return;
+    ctx.fillStyle = sp.color;
+    ctx.globalAlpha = sp.life;
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, 3.5 * sp.life + 1, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+
+  // Floating Damage Callouts
+  const drawCallout = (txt, cx, cy, col) => {
+    if (!txt) return;
+    ctx.save();
+    ctx.font = '700 24px "Lilita One", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#1e1b18';
+    ctx.strokeText(txt, cx, cy);
+    ctx.fillStyle = col;
+    ctx.fillText(txt, cx, cy);
+    ctx.restore();
+  };
+  if (popRight) drawCallout(popRight, rx - 15, 58 - popRightY, duelAnim.pDmg > 0 ? '#fca5a5' : '#fde68a');
+  if (popLeft) drawCallout(popLeft, lx + 15, 58 - popLeftY, duelAnim.bDmg > 0 ? '#fca5a5' : '#86efac');
+
+  // Crisp Arena Bottom Fighter Tags
+  const drawTag = (lbl, tx, isRight) => {
+    ctx.font = '700 12.5px "Fredoka", sans-serif';
+    const w = Math.max(82, ctx.measureText(lbl).width + 18);
+    ctx.fillStyle = 'rgba(10, 22, 36, 0.85)';
+    ctx.strokeStyle = isRight ? '#ef4444' : '#fbbf24';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(tx - w / 2, H - 28, w, 22, 99);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, tx, H - 17);
+  };
+  drawTag(duelAnim.leftName || 'Penjelajah', 110, false);
+  drawTag(duelAnim.rightName || 'Lawan', W - 110, true);
+
+  ctx.restore();
+}
+
+function petIconFromEq(eq) {
+  if (!eq || !eq.pet) return '';
+  return (shopItems.find(x => x.id === eq.pet) || {}).icon || '';
+}
+
+function switchDuelTab(tab) {
+  duelModeTab = tab;
+  audio.play('click');
+  if (tab === 'pvp') {
+    if (!pvpState.roomCode && typeof worldState !== 'undefined' && worldState.roomCode) {
+      pvpState.roomCode = worldState.roomCode;
+    }
+    startPvpPolling();
+  } else {
+    stopDuelPolling();
+  }
+  renderDuel();
+}
+
+function startPvpPolling() {
+  stopDuelPolling();
+  if (pvpState.roomCode) refreshPvpState();
+  duelPollTimer = setInterval(() => {
+    if (currentPage === 'duel' && duelModeTab === 'pvp' && pvpState.roomCode) refreshPvpState();
+  }, 900);
+}
+
+async function refreshPvpState(explicitCode = '') {
+  const rc = (explicitCode || pvpState.roomCode || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  if (!rc) return;
+  pvpState.roomCode = rc;
+  try {
+    const data = await mqApi.duelState(rc, state.name);
+    if (!data || !data.ok) {
+      pvpState.error = (data && data.error) || 'Room tidak ditemukan.';
+      pvpState.openDuels = [];
+      pvpState.myDuel = null;
+      if (currentPage === 'duel') renderDuel();
+      return;
+    }
+    pvpState.error = '';
+    pvpState.openDuels = data.openDuels || [];
+    const prev = pvpState.myDuel;
+    pvpState.myDuel = data.myDuel || null;
+
+    // Detect newly resolved round clash!
+    const lc = pvpState.myDuel?.lastClash;
+    if (lc && lc.round > pvpState.lastClashRound) {
+      pvpState.lastClashRound = lc.round;
+      pvpState.clashCache = lc;
+      pvpState.clashActive = true;
+      const myKey = state.name.toLowerCase();
+      const amP1 = pvpState.myDuel.p1.key === myKey;
+      const myOk = amP1 ? lc.p1Ok : lc.p2Ok;
+      triggerDuelClash(amP1 ? lc.p1Dmg : lc.p2Dmg, amP1 ? lc.p2Dmg : lc.p1Dmg, amP1 ? lc.p1Move : lc.p2Move, amP1 ? lc.p2Move : lc.p1Move);
+      audio.play(myOk ? 'slash' : 'shield');
+      setTimeout(() => audio.play('clash'), 360);
+      setTimeout(() => {
+        pvpState.clashActive = false;
+        if (currentPage === 'duel') renderDuel();
+      }, 1350);
+    }
+
+    if (pvpState.myDuel?.status === 'done' && pvpState.myDuel.winner === state.name.toLowerCase() && pvpState.rewardedId !== pvpState.myDuel.id) {
+      pvpState.rewardedId = pvpState.myDuel.id;
+      state.addCoins(50);
+      createConfetti(32);
+      audio.play('victory');
+    }
+
+    if (currentPage === 'duel' && (!prev || prev.status !== pvpState.myDuel?.status || prev.round !== pvpState.myDuel?.round || prev.mySubmitted !== pvpState.myDuel?.mySubmitted || pvpState.openDuels.length !== (data.openDuels || []).length || !pvpState.myDuel)) {
+      renderDuel();
+    }
+  } catch {
+    pvpState.error = 'Duel 1v1 membutuhkan server Python (server.py) aktif.';
+    if (currentPage === 'duel') renderDuel();
+  }
+}
+
+async function createPvpChallenge() {
+  const inp = $('#pvpRoomInput');
+  const rc = (inp?.value || pvpState.roomCode || '').trim().toUpperCase();
+  if (!rc) { pvpState.error = 'Masukkan Kode Room Guru dulu!'; return renderDuel(); }
+  pvpState.roomCode = rc;
+  const qs = Array.from({ length: 6 }, () => window.generateQuestion(rand(islands).id));
+  audio.play('click');
+  try {
+    const d = await mqApi.duelChallenge({ roomCode: rc, name: state.name, avatar: state.avatar, equipped: state.equipped, questions: qs });
+    if (!d || !d.ok) { pvpState.error = (d && d.error) || 'Gagal membuat tantangan.'; return renderDuel(); }
+    pvpState.lastClashRound = 0;
+    pvpState.rewardedId = '';
+    pvpState.myDuel = d.duel;
+    startPvpPolling();
+    renderDuel();
+  } catch {
+    pvpState.error = 'Tidak terhubung ke server Duel 1v1.';
+    renderDuel();
+  }
+}
+
+async function acceptPvpChallenge(duelId) {
+  audio.play('click');
+  try {
+    const d = await mqApi.duelAccept({ roomCode: pvpState.roomCode, duelId, name: state.name, avatar: state.avatar, equipped: state.equipped });
+    if (!d || !d.ok) { pvpState.error = (d && d.error) || 'Gagal menerima tantangan.'; return renderDuel(); }
+    pvpState.lastClashRound = 0;
+    pvpState.rewardedId = '';
+    pvpState.myDuel = d.duel;
+    startPvpPolling();
+    renderDuel();
+  } catch {}
+}
+
+async function submitPvpRoundAnswer(answerIdx) {
+  const md = pvpState.myDuel;
+  if (!md || md.mySubmitted) return;
+  audio.play('click');
+  try {
+    const d = await mqApi.duelSubmit({ roomCode: md.roomCode, duelId: md.id, name: state.name, round: md.round, moveId: pvpState.chosenMove, answerIdx });
+    if (d && d.ok && d.duel) {
+      pvpState.myDuel = d.duel;
+      refreshPvpState(md.roomCode);
+      renderDuel();
+    }
+  } catch {}
+}
+
+async function cancelOrLeavePvpDuel() {
+  const md = pvpState.myDuel;
+  if (md) {
+    mqApi.duelCancel({ roomCode: md.roomCode, duelId: md.id }).catch(() => {});
+  }
+  pvpState.myDuel = null;
+  pvpState.clashActive = false;
+  pvpState.lastClashRound = 0;
+  audio.play('click');
+  renderDuel();
+}
+
+function startDuel(botId) {
+  const bot = GAME_DATA.duelBots.find(b => b.id === botId) || GAME_DATA.duelBots[0];
+  duelState = {
+    active: true,
+    bot,
+    round: 1,
+    maxRounds: 8,
+    pHP: 40,
+    bHP: bot.hp,
+    phase: 'pick', // 'pick' | 'answer' | 'summary' | 'done'
+    chosenMove: null,
+    botMove: null,
+    q: null,
+    roundMsg: 'Pilih jurus seranganmu terlebih dahulu!'
+  };
+  audio.play('click');
+  navigate('duel');
+}
+
+function renderDuel() {
+  if (!duelState.active) {
+    const isPvp = duelModeTab === 'pvp';
+    const md = pvpState.myDuel;
+    if (isPvp && md && (md.status === 'active' || md.status === 'done' || pvpState.clashActive)) {
+      return renderPvpDuelArena(md);
+    }
+
+    const tabsBar = `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+        <button class="gbtn gbtn-sm ${!isPvp ? 'gbtn-gold' : 'gbtn-wood'}" onclick="switchDuelTab('bot')">🤖 Lawan Bot Guru</button>
+        <button class="gbtn gbtn-sm ${isPvp ? 'gbtn-gold' : 'gbtn-wood'}" onclick="switchDuelTab('pvp')">⚔️ Duel Cepat 1v1 Kelas</button>
+      </div>`;
+
+    if (isPvp) {
+      const others = (pvpState.openDuels || []).filter(d => d.p1Key !== state.name.toLowerCase());
+      app().innerHTML = `
+        <div class="wrap">
+          ${navBar()}
+          <h1 class="gh white" style="font-size:clamp(1.7rem,4vw,2.4rem);margin-bottom:10px">⚔️ Duel Cepat 1v1 Teman Sekelas</h1>
+          ${tabsBar}
+          <div class="duel-lobby-grid">
+            <div class="panel" style="display:grid;gap:12px">
+              <h2 style="font-family:var(--f-display);color:#543211">🏠 Lobi Tantangan Room</h2>
+              <form style="display:flex;gap:6px" onsubmit="event.preventDefault();refreshPvpState($('#pvpRoomInput')?.value)">
+                <input class="input-journal" id="pvpRoomInput" maxlength="12" value="${esc(pvpState.roomCode)}"
+                  placeholder="Kode Room Guru (Contoh: KLS-482)" style="padding:8px 10px;text-transform:uppercase">
+                <button class="gbtn gbtn-gold gbtn-sm" type="submit">🔍 Cari</button>
+              </form>
+              ${pvpState.error ? `<p style="color:#b91c1c;font-weight:700;font-size:0.88rem">${esc(pvpState.error)}</p>` : ''}
+              ${md && md.status === 'waiting' ? `
+                <div style="padding:12px;border-radius:10px;background:#fef3c7;border:2px solid #d97706;display:grid;gap:8px;text-align:center">
+                  <b>⏳ Menunggu teman di Room ${esc(md.roomCode)} menerima tantanganmu…</b>
+                  <button class="gbtn gbtn-red gbtn-sm" onclick="cancelOrLeavePvpDuel()">❌ Batalkan Tantangan</button>
+                </div>` : `
+                <button class="gbtn gbtn-green gbtn-full" onclick="createPvpChallenge()">⚔️ Buat Meja Tantangan 1v1 (+50 🪙)</button>`}
+
+              <div style="border-top:2px solid #dec394;padding-top:10px;display:grid;gap:8px">
+                <b style="color:#543211">📋 Penantang Siap Bertarung (${others.length})</b>
+                ${others.map(d => {
+                  const pet = petIconFromEq(d.p1Equipped);
+                  return `
+                    <div class="duel-bot-row">
+                      <img class="portrait-medallion" style="width:48px;height:48px" src="assets/explorer-hero.jpg" alt="${esc(d.p1Name)}">
+                      <div style="flex:1"><b>${esc(d.p1Name)} ${pet}</b><div style="font-size:0.82rem;color:var(--ink-soft)">Duel 5 Ronde Cepat</div></div>
+                      <button class="gbtn gbtn-red gbtn-sm" onclick="acceptPvpChallenge('${esc(d.id)}')">⚔️ Terima!</button>
+                    </div>`;
+                }).join('') || '<p style="font-size:0.88rem;color:var(--ink-soft)">Belum ada tantangan terbuka. Buat tantangan baru atau minta temanmu membuat meja!</p>'}
+              </div>
+            </div>
+
+            <div class="panel" style="display:grid;gap:10px">
+              <h2 style="font-family:var(--f-display);color:#543211">Aturan Duel 1v1 Kelas</h2>
+              <ul style="padding-left:20px;display:grid;gap:6px;font-size:0.93rem">
+                <li>Kedua siswa masuk ke <b>Kode Room</b> yang sama.</li>
+                <li>Setiap ronde (5 ronde cepat), pilih jurus lalu jawab soal matematika yang sama secara bersamaan!</li>
+                <li>Jika jawabanmu <b>BENAR</b>, serangan jurusmu langsung menghantam lawan (menang jurus = 10 dmg).</li>
+                <li>Pemenang Duel mendapat bonus <b>+50 Koin</b> &amp; panggung clash animasi langsung!</li>
+              </ul>
+            </div>
+          </div>
+        </div>`;
+      return;
+    }
+
+    app().innerHTML = `
+      <div class="wrap">
+        ${navBar()}
+        <h1 class="gh white" style="font-size:clamp(1.7rem,4vw,2.4rem);margin-bottom:10px">⚔️ Arena Duel Ksatria</h1>
+        ${tabsBar}
+        <div class="duel-lobby-grid">
+          <div class="panel" style="display:grid;gap:12px">
+            <h2 style="font-family:var(--f-display);color:#543211">Pilih Lawan Latih Tanding</h2>
+            ${GAME_DATA.duelBots.map(b => `
+              <div class="duel-bot-row">
+                <img class="portrait-medallion" src="${b.portrait}" alt="${b.name}">
+                <div style="flex:1">
+                  <b style="font-size:1.1rem;color:#543211">${b.name}</b>
+                  <div style="font-size:0.86rem;color:var(--ink-soft)">${b.title} · HP ${b.hp} · Hadiah 🪙 ${b.reward}</div>
+                </div>
+                <button class="gbtn gbtn-red gbtn-sm" onclick="startDuel('${b.id}')">⚔️ Tantang</button>
+              </div>`).join('')}
+          </div>
+
+          <div class="panel" style="display:grid;gap:10px">
+            <h2 style="font-family:var(--f-display);color:#543211">Aturan Duel Taktis</h2>
+            <ul style="padding-left:20px;display:grid;gap:6px;font-size:0.93rem">
+              <li><b>Tebasan Lurus 🗡️</b> mengalahkan <b>Tackle Perisai 🛡️</b>.</li>
+              <li><b>Tackle Perisai 🛡️</b> mengalahkan <b>Tebasan Silang ⚔️</b>.</li>
+              <li><b>Tebasan Silang ⚔️</b> mengalahkan <b>Tebasan Lurus 🗡️</b>.</li>
+              <li>Setiap ronde, pilih jurus lalu jawab soal matematika. Jawaban <b>BENAR</b> membuat seranganmu masuk (<b>12 dmg</b> jika jurus menang, <b>6 dmg</b> jika seri, <b>4 dmg</b> jika kalah jurus).</li>
+              <li>Maksimal <b>8 ronde</b> — HP terbanyak atau mengalahkan lawan lebih dulu keluar sebagai pemenang!</li>
+            </ul>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const ds = duelState;
+  const pPct = Math.max(0, (ds.pHP / 40) * 100);
+  const bPct = Math.max(0, (ds.bHP / ds.bot.hp) * 100);
+
+  let bodyHtml = '';
+  if (ds.phase === 'clash') {
+    const cd = ds.clashData || {};
+    bodyHtml = `
+      <div style="text-align:center;padding:8px 0">
+        <b style="font-family:var(--f-display);font-size:1.35rem;color:#b91c1c">
+          ${cd.pOk ? `⚡ SERANGAN SUKSES! ${cd.moveIcon} Menghantam Lawan!` : `🛡️ PERTAHANAN TERBUKA! Lawan Menyerang Balik!`}
+        </b>
+      </div>`;
+  } else if (ds.phase === 'pick') {
+    bodyHtml = `
+      <h3 style="font-family:var(--f-display);color:#543211">Ronde ${ds.round}/${ds.maxRounds} — Pilih Jurus Serangan</h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px">
+        ${DUEL_MOVES.map(m => `
+          <button class="gbtn gbtn-gold gbtn-full" onclick="pickDuelMove('${m.id}')">
+            ${m.icon} ${m.name}
+          </button>`).join('')}
+      </div>`;
+  } else if (ds.phase === 'answer') {
+    const q = ds.q;
+    bodyHtml = `
+      <div style="font-weight:700;color:#0f3f59">Jurus Dipilih: ${ds.chosenMove.icon} ${ds.chosenMove.name} — Jawab soal untuk menyerang!</div>
+      <div class="q-box">${formatMathHTML(q.text)}</div>
+      <div class="opts-grid">
+        ${q.options.map((opt, i) => `
+          <button class="opt-btn" onclick="submitDuelAnswer(${i})">
+            <span class="opt-key">${LABELS[i]}</span>
+            <span>${formatMathHTML(opt)}</span>
+          </button>`).join('')}
+      </div>`;
+  } else if (ds.phase === 'done') {
+    const won = ds.bHP <= 0 || (ds.round > ds.maxRounds && ds.pHP >= ds.bHP);
+    bodyHtml = `
+      <div style="text-align:center;display:grid;gap:12px">
+        <h2 class="gh wood" style="font-size:2rem">${won ? '🏆 KEMENANGAN DUEL!' : '🛡️ KALAH TIPIS!'}</h2>
+        <p>${ds.roundMsg}</p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          <button class="gbtn gbtn-gold" onclick="duelState.active=false;renderDuel()">🔄 Pilih Lawan Lain</button>
+          <button class="gbtn" onclick="navigate('hub')">🗺️ Kembali ke Peta</button>
+        </div>
+      </div>`;
+  }
+
+  const cd = ds.clashData || {};
+  const isClash = ds.phase === 'clash';
+  const pCls = isClash ? (cd.pDmg > 0 ? 'lunge-r' : (cd.bDmg > 0 ? 'hit' : '')) : '';
+  const bCls = isClash ? (cd.bDmg > 0 && cd.pDmg === 0 ? 'lunge-l' : (cd.pDmg > 0 ? 'hit' : 'lunge-l')) : '';
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="encounter-wrap">
+        <div class="sea-card vs-deck">
+          <div class="duel-side">
+            <img class="portrait-medallion" src="assets/explorer-hero.jpg" alt="${esc(state.name)}">
+            <div style="flex:1">
+              <b>${esc(state.name)}</b>
+              <div class="hp-bar"><div class="hp-fill player" style="width:${pPct}%"></div><div class="hp-txt">HP ${ds.pHP}/40</div></div>
+            </div>
+          </div>
+          <div style="text-align:center">
+            <b style="font-family:var(--f-display);font-size:1.6rem;color:#ffd754">VS</b>
+            <div style="font-size:0.82rem;color:#d2edf5">Ronde ${Math.min(ds.round, ds.maxRounds)}/${ds.maxRounds}</div>
+          </div>
+          <div class="duel-side right">
+            <img class="portrait-medallion" src="${ds.bot.portrait}" alt="${ds.bot.name}">
+            <div style="flex:1">
+              <b>${ds.bot.name}</b>
+              <div class="hp-bar"><div class="hp-fill" style="width:${bPct}%"></div><div class="hp-txt">HP ${ds.bHP}/${ds.bot.hp}</div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Shadow Fight 3D Combat Canvas -->
+        <div class="duel-arena-stage">
+          <canvas id="duelCanvas" width="800" height="265"></canvas>
+          ${isClash && cd.pDmg > 0 ? `<div class="duel-dmg-pop" style="left:72%">-${cd.pDmg} HP!</div>` : ''}
+          ${isClash && cd.bDmg > 0 ? `<div class="duel-dmg-pop" style="left:28%">-${cd.bDmg} HP!</div>` : ''}
+        </div>
+
+        <div class="panel" style="display:grid;gap:14px">
+          ${ds.roundMsg && ds.phase !== 'done' && ds.phase !== 'clash' ? `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;background:#fffdf6;border:2px solid #dec394;font-weight:600">
+              <span>${ds.roundMsg}</span>
+              <button class="gbtn gbtn-wood gbtn-sm" onclick="duelState.active=false;renderDuel()" title="Kembali ke pilihan lawan">↩️ Ganti Lawan</button>
+            </div>` : ''}
+          ${bodyHtml}
+        </div>
+      </div>
+    </div>`;
+
+  const doneSt = ds.phase === 'done'
+    ? ((ds.bHP <= 0 || (ds.round > ds.maxRounds && ds.pHP >= ds.bHP)) ? 'win' : 'lose')
+    : '';
+  syncDuelStageCanvas({
+    leftSrc: 'assets/fighter-hero.png',
+    rightSrc: ds.bot.fighter || 'assets/fighter-bulat.png',
+    leftName: `${state.equipped?.hat ? '🤠' : '⚔️'} ${state.name}`,
+    rightName: ds.bot.name,
+    leftEq: state.equipped || {},
+    rightEq: {},
+    doneState: doneSt
+  });
+}
+
+function pickDuelMove(moveId) {
+  duelState.chosenMove = DUEL_MOVES.find(m => m.id === moveId);
+  duelState.botMove = rand(DUEL_MOVES);
+  duelState.q = window.generateQuestion(rand(islands).id);
+  duelState.phase = 'answer';
+  audio.play('click');
+  renderDuel();
+}
+
+function submitDuelAnswer(idx) {
+  const ds = duelState;
+  if (!ds.active || ds.phase !== 'answer' || !ds.q) return;
+  const pOk = idx === ds.q.correct;
+  const bOk = Math.random() < ds.bot.accuracy;
+
+  state.totalAnswered++;
+  if (pOk) state.totalCorrect++;
+  state.save();
+
+  let pDmg = 0;
+  let bDmg = 0;
+  if (pOk) {
+    if (ds.chosenMove.beats === ds.botMove.id) pDmg = 12;
+    else if (ds.chosenMove.id === ds.botMove.id) pDmg = 6;
+    else pDmg = 4;
+  }
+  if (bOk) {
+    if (ds.botMove.beats === ds.chosenMove.id) bDmg = 10;
+    else if (ds.botMove.id === ds.chosenMove.id) bDmg = 5;
+    else bDmg = 3;
+  }
+
+  ds.bHP = Math.max(0, ds.bHP - pDmg);
+  ds.pHP = Math.max(0, ds.pHP - bDmg);
+  ds.round++;
+  ds.clashData = { pOk, bOk, pDmg, bDmg, moveIcon: ds.chosenMove.icon, botIcon: ds.botMove.icon };
+  ds.phase = 'clash';
+  triggerDuelClash(pDmg, bDmg, ds.chosenMove.id, ds.botMove.id);
+
+  audio.play(pOk ? 'slash' : 'shield');
+  setTimeout(() => audio.play(pDmg > 0 ? 'clash' : 'wrong'), 380);
+
+  const explainNote = pOk ? 'Jawabanmu BENAR!' : `Jawabanmu salah (${ds.q.explanation})`;
+  ds.roundMsg = `${explainNote} Kamu pakai ${ds.chosenMove.name} (-${pDmg} HP lawan), ${ds.bot.name} pakai ${ds.botMove.name} (-${bDmg} HP kamu).`;
+
+  renderDuel();
+
+  setTimeout(() => {
+    if (!duelState.active) return;
+    if (ds.bHP <= 0 || ds.pHP <= 0 || ds.round > ds.maxRounds) {
+      ds.phase = 'done';
+      const won = ds.bHP <= 0 || (ds.round > ds.maxRounds && ds.pHP >= ds.bHP);
+      if (won) {
+        state.addCoins(ds.bot.reward);
+        ds.roundMsg += ` Kamu menang duel & mendapat +${ds.bot.reward} Koin!`;
+        if (currentPage === 'duel') {
+          audio.play('victory');
+          createConfetti(36);
+        }
+      }
+    } else {
+      ds.phase = 'pick';
+    }
+    if (currentPage === 'duel') renderDuel();
+  }, 1350);
+}
+
+function renderPvpDuelArena(md) {
+  const myKey = state.name.toLowerCase();
+  const amP1 = md.p1.key === myKey;
+  const me = amP1 ? md.p1 : md.p2;
+  const opp = amP1 ? md.p2 : md.p1;
+  const myHP = amP1 ? md.p1HP : md.p2HP;
+  const oppHP = amP1 ? md.p2HP : md.p1HP;
+  const isClash = pvpState.clashActive && pvpState.clashCache;
+  const lc = pvpState.clashCache || {};
+  const myDmgTaken = amP1 ? lc.p2Dmg : lc.p1Dmg;
+  const oppDmgTaken = amP1 ? lc.p1Dmg : lc.p2Dmg;
+  const myMoveIcon = (DUEL_MOVES.find(m => m.id === (amP1 ? lc.p1Move : lc.p2Move)) || DUEL_MOVES[0]).icon;
+  const oppMoveIcon = (DUEL_MOVES.find(m => m.id === (amP1 ? lc.p2Move : lc.p1Move)) || DUEL_MOVES[0]).icon;
+  const pCls = isClash ? (oppDmgTaken > 0 ? 'lunge-r' : (myDmgTaken > 0 ? 'hit' : '')) : '';
+  const bCls = isClash ? (myDmgTaken > 0 && oppDmgTaken === 0 ? 'lunge-l' : (oppDmgTaken > 0 ? 'hit' : 'lunge-l')) : '';
+
+  let bodyHtml = '';
+  if (isClash) {
+    bodyHtml = `<div style="text-align:center;padding:8px 0"><b style="font-family:var(--f-display);font-size:1.35rem;color:#b91c1c">⚡ PERTARUNGAN RONDE ${lc.round}!</b></div>`;
+  } else if (md.status === 'done') {
+    const won = md.winner === myKey;
+    const draw = md.winner === 'draw';
+    bodyHtml = `
+      <div style="text-align:center;display:grid;gap:12px">
+        <h2 class="gh wood" style="font-size:2rem">${draw ? '🤝 SERI SENGIT!' : (won ? '🏆 KAMU MENANG DUEL 1v1!' : '🛡️ KALAH TIPIS!')}</h2>
+        <p>${won ? 'Hebat! Bonus +50 Koin ditambahkan ke ekspedisimu!' : 'Ayo berlatih di Lab dan tantang temanmu lagi!'}</p>
+        <button class="gbtn gbtn-gold" onclick="cancelOrLeavePvpDuel()">← Kembali ke Lobi Duel</button>
+      </div>`;
+  } else if (md.mySubmitted) {
+    bodyHtml = `<div style="text-align:center;padding:12px;font-weight:700;color:#0f5f7d">⏳ Jawaban Ronde ${md.round} terkirim! Menunggu ${esc(opp?.name || 'Lawan')} menyelesaikan gilirannya…</div>`;
+  } else if (md.question) {
+    bodyHtml = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <b>Ronde ${md.round}/${md.maxRounds} · Pilih Jurus lalu Jawab!</b>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${DUEL_MOVES.map(m => `
+            <button class="gbtn gbtn-sm ${pvpState.chosenMove === m.id ? 'gbtn-gold' : 'gbtn-wood'}" onclick="pvpState.chosenMove='${m.id}';audio.play('click');renderDuel()">
+              ${m.icon} ${m.name}
+            </button>`).join('')}
+        </div>
+      </div>
+      <div class="q-box">${formatMathHTML(md.question.text)}</div>
+      <div class="opts-grid">
+        ${md.question.options.map((opt, i) => `
+          <button class="opt-btn" onclick="submitPvpRoundAnswer(${i})">
+            <span class="opt-key">${LABELS[i]}</span>
+            <span>${formatMathHTML(opt)}</span>
+          </button>`).join('')}
+      </div>`;
+  }
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="encounter-wrap">
+        <div class="sea-card vs-deck">
+          <div class="duel-side">
+            <img class="portrait-medallion" src="assets/explorer-hero.jpg" alt="${esc(me.name)}">
+            <div style="flex:1">
+              <b>${esc(me.name)}</b>
+              <div class="hp-bar"><div class="hp-fill player" style="width:${(myHP / 30) * 100}%"></div><div class="hp-txt">HP ${myHP}/30</div></div>
+            </div>
+          </div>
+          <div style="text-align:center">
+            <b style="font-family:var(--f-display);font-size:1.5rem;color:#ffd754">1v1</b>
+            <div style="font-size:0.8rem;color:#d2edf5">Room ${esc(md.roomCode)} · Ronde ${Math.min(md.round, md.maxRounds)}/${md.maxRounds}</div>
+          </div>
+          <div class="duel-side right">
+            <img class="portrait-medallion" src="assets/explorer-hero.jpg" alt="${esc(opp?.name || 'Lawan')}">
+            <div style="flex:1">
+              <b>${esc(opp?.name || 'Lawan')}</b>
+              <div class="hp-bar"><div class="hp-fill" style="width:${(oppHP / 30) * 100}%"></div><div class="hp-txt">HP ${oppHP}/30</div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Shadow Fight 1v1 Combat Canvas -->
+        <div class="duel-arena-stage">
+          <canvas id="duelCanvas" width="800" height="265"></canvas>
+          ${isClash && oppDmgTaken > 0 ? `<div class="duel-dmg-pop" style="left:72%">-${oppDmgTaken} HP!</div>` : ''}
+          ${isClash && myDmgTaken > 0 ? `<div class="duel-dmg-pop" style="left:28%">-${myDmgTaken} HP!</div>` : ''}
+        </div>
+
+        <div class="panel" style="display:grid;gap:12px">${bodyHtml}</div>
+      </div>
+    </div>`;
+
+  const pvpDone = md.status === 'done'
+    ? (md.winner === myKey ? 'win' : (md.winner === 'draw' ? '' : 'lose'))
+    : '';
+  syncDuelStageCanvas({
+    leftSrc: 'assets/fighter-hero.png',
+    rightSrc: 'assets/fighter-hero.png',
+    leftName: `${me.equipped?.hat ? '🤠' : '⚔️'} ${me.name}`,
+    rightName: `${opp?.equipped?.hat ? '🤠' : '🔥'} ${opp?.name || 'Lawan'}`,
+    leftEq: me.equipped || {},
+    rightEq: opp?.equipped || {},
+    doneState: pvpDone
+  });
+}
+
+// ── 3. OPEN WORLD RUANG TUNGGU KUIS AKHIR (Walkable 2D Canvas + Sync) ──
+const PLAZA_BOUNDS = { minX: 11, maxX: 89, minY: 23, maxY: 87 };
+const FOUNTAIN_OBS = { cx: 50, cy: 36, rx: 15, ry: 15.5 };
+const QUIZ_TOPIC_LABELS = {
+  all: 'Semua Materi (9 Pulau)',
+  'bilangan-bulat': 'Bilangan Bulat',
+  pecahan: 'Pecahan & Desimal',
+  himpunan: 'Himpunan',
+  aljabar: 'Aljabar',
+  'persamaan-linear': 'PLSV & PtLSV',
+  pythagoras: 'Teorema Pythagoras',
+  statistika: 'Statistika',
+  peluang: 'Peluang',
+  aritmetika: 'Skala & Niaga'
+};
+const STUDENT_PALETTES = [
+  { coat: '#0284c7', trim: '#7dd3fc' },
+  { coat: '#16a34a', trim: '#86efac' },
+  { coat: '#9333ea', trim: '#d8b4fe' },
+  { coat: '#d97706', trim: '#fde68a' },
+  { coat: '#0d9488', trim: '#5eead4' },
+  { coat: '#e11d48', trim: '#fda4af' }
+];
+const PLAZA_LAMPS = [
+  { x: 23.2, y: 17 }, { x: 76.2, y: 17 },
+  { x: 12, y: 70 }, { x: 36, y: 78.5 }, { x: 63, y: 78.5 }, { x: 89.5, y: 70 }
+];
+
+let townPos = { x: 46 + Math.random() * 8, y: 66 + Math.random() * 7 };
+let worldState = {
+  roomCode: '',
+  hostName: '',
+  teacherRooms: [],
+  joined: false,
+  blockedReason: '',
+  players: [],
+  studentCount: 0,
+  chat: [],
+  settings: { maxCapacity: 25, locked: false, announcement: 'Berkumpul di Plaza! Kuis Materi Akhir dimulai setelah semua siswa siap.' },
+  quiz: { status: 'waiting', topic: 'all', countdownLeft: 0, startedAt: 0, questions: [], results: {} },
+  offlineMode: false
+};
+let owInput = { target: null, pointerDown: false, keys: {} };
+let owActors = {};
+let owDust = [];
+let owRipples = [];
+let owLastChatId = 0;
+let owCountdownEndMs = 0;
+let owCdInterval = null;
+let owLastCdNum = 0;
+let owRafId = null;
+let owLastFrameTs = 0;
+let owLastMoveSync = 0;
+let owMoveDirty = false;
+let owKeyBound = false;
+let renderedOwMode = '';
+let owTopicChoice = 'all';
+let worldPollTimer = null;
+let worldQuizClient = {
+  startedAt: 0, topic: 'all', questions: [], idx: 0,
+  answered: false, chosenIdx: -1, correctCount: 0, score: 0,
+  streak: 0, answers: [], finished: false, savedReward: false
+};
+
+const owPlazaImg = new Image();
+owPlazaImg.src = 'assets/openworld-plaza.jpg';
+const owHeroImg = new Image();
+owHeroImg.src = 'assets/explorer-hero.jpg';
+
+const worldBC = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('mq_openworld_v1') : null;
+if (worldBC) {
+  worldBC.onmessage = ev => {
+    const msg = ev.data;
+    if (!msg || !worldState.offlineMode || currentPage !== 'town') return;
+    if (msg.roomCode && worldState.roomCode && msg.roomCode !== worldState.roomCode) return;
+    if (msg.type === 'move' && msg.player) {
+      const idx = worldState.players.findIndex(p => p.usernameKey === msg.player.usernameKey);
+      if (idx >= 0) worldState.players[idx] = msg.player;
+      else worldState.players.push(msg.player);
+      updateOpenWorldDOM();
+    } else if (msg.type === 'leave') {
+      worldState.players = worldState.players.filter(p => p.usernameKey !== msg.usernameKey);
+      updateOpenWorldDOM();
+    } else if (msg.type === 'chat' && msg.entry) {
+      worldState.chat.push(msg.entry);
+      updateOpenWorldDOM();
+    } else if (msg.type === 'admin' && msg.settings) {
+      worldState.settings = msg.settings;
+      updateOpenWorldDOM();
+    } else if (msg.type === 'quiz' && msg.quiz) {
+      applyWorldSnapshot({ players: worldState.players, studentCount: worldState.studentCount, chat: worldState.chat, settings: worldState.settings, quiz: msg.quiz });
+      updateOpenWorldDOM();
+    } else if (msg.type === 'quiz_prog' && msg.entry && msg.key) {
+      worldState.quiz.results = worldState.quiz.results || {};
+      worldState.quiz.results[msg.key] = msg.entry;
+      updateOpenWorldDOM();
+    }
+  };
+}
+
+function stopWorldSync() {
+  if (worldPollTimer) { clearInterval(worldPollTimer); worldPollTimer = null; }
+  if (owCdInterval) { clearInterval(owCdInterval); owCdInterval = null; }
+  if (owRafId) { cancelAnimationFrame(owRafId); owRafId = null; }
+  owInput.target = null;
+  owInput.pointerDown = false;
+  owInput.keys = {};
+}
+
+function broadcastWorldLeave() {
+  const key = state.name ? state.name.toLowerCase() : '';
+  if (worldBC && key) worldBC.postMessage({ type: 'leave', roomCode: worldState.roomCode, usernameKey: key });
+}
+
+function clampPlazaPos(x, y) {
+  let nx = Math.max(PLAZA_BOUNDS.minX, Math.min(PLAZA_BOUNDS.maxX, x));
+  let ny = Math.max(PLAZA_BOUNDS.minY, Math.min(PLAZA_BOUNDS.maxY, y));
+  const dx = (nx - FOUNTAIN_OBS.cx) / FOUNTAIN_OBS.rx;
+  const dy = (ny - FOUNTAIN_OBS.cy) / FOUNTAIN_OBS.ry;
+  const distSq = dx * dx + dy * dy;
+  if (distSq < 1) {
+    const len = Math.sqrt(distSq) || 0.01;
+    nx = FOUNTAIN_OBS.cx + (dx / len) * (FOUNTAIN_OBS.rx + 0.6);
+    ny = FOUNTAIN_OBS.cy + (dy / len) * (FOUNTAIN_OBS.ry + 0.6);
+    nx = Math.max(PLAZA_BOUNDS.minX, Math.min(PLAZA_BOUNDS.maxX, nx));
+    ny = Math.max(PLAZA_BOUNDS.minY, Math.min(PLAZA_BOUNDS.maxY, ny));
+  }
+  return { x: nx, y: ny };
+}
+
+function buildLocalPlayerObj(emote = '') {
+  const ans = state.totalAnswered || 0;
+  const cor = state.totalCorrect || 0;
+  return {
+    usernameKey: state.name.toLowerCase(),
+    name: state.name,
+    role: state.role,
+    avatar: state.avatar,
+    equipped: state.equipped || {},
+    x: townPos.x,
+    y: townPos.y,
+    activity: worldState.quiz?.status === 'active' ? 'Mengikuti Kuis' : 'Menunggu di Plaza',
+    stars: state.getTotalStars(),
+    coins: state.coins,
+    accuracy: ans > 0 ? Math.round((cor / ans) * 100) : 0,
+    emote,
+    emoteAt: emote ? Date.now() / 1000 : 0
+  };
+}
+
+async function joinOpenWorld(explicitCode = '') {
+  const rc = (explicitCode || worldState.roomCode || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  if (!rc) {
+    worldState.joined = false;
+    worldState.blockedReason = 'Masukkan Kode Room terlebih dahulu!';
+    renderTownRoomGate();
+    return;
+  }
+  worldState.roomCode = rc;
+  worldState.blockedReason = '';
+  const startSafe = clampPlazaPos(44 + Math.random() * 12, 66 + Math.random() * 10);
+  townPos = startSafe;
+  try {
+    const data = await mqApi.worldJoin({
+      roomCode: rc,
+      name: state.name,
+      role: state.role,
+      avatar: state.avatar,
+      activity: 'Menunggu di Plaza',
+      progress: state.snapshot()
+    });
+    if (!data || !data.ok) {
+      worldState.joined = false;
+      worldState.blockedReason = (data && data.error) || 'Kode Room tidak valid, penuh, atau dikunci Guru.';
+      renderTownRoomGate();
+      return;
+    }
+    worldState.offlineMode = false;
+    worldState.joined = true;
+    worldState.roomCode = data.roomCode || rc;
+    worldState.hostName = data.hostName || '';
+    applyWorldSnapshot(data, true);
+    renderTownShell();
+    startWorldPolling();
+  } catch {
+    worldState.offlineMode = true;
+    worldState.joined = true;
+    const me = buildLocalPlayerObj();
+    worldState.players = [me];
+    worldState.studentCount = state.role === 'teacher' ? 0 : 1;
+    if (worldBC) worldBC.postMessage({ type: 'move', roomCode: rc, player: me });
+    renderTownShell();
+  }
+}
+
+async function teacherCreateRoom(customCode = '') {
+  if (state.role !== 'teacher') return;
+  const rc = (customCode || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  worldState.blockedReason = '';
+  const startSafe = clampPlazaPos(46 + Math.random() * 8, 60 + Math.random() * 8);
+  townPos = startSafe;
+  try {
+    const data = await mqApi.worldCreateRoom({
+      roomCode: rc,
+      name: state.name,
+      role: state.role,
+      avatar: state.avatar,
+      progress: state.snapshot()
+    });
+    if (!data || !data.ok) {
+      worldState.blockedReason = (data && data.error) || 'Gagal membuat Room Kelas.';
+      renderTownRoomGate();
+      return;
+    }
+    worldState.offlineMode = false;
+    worldState.joined = true;
+    worldState.roomCode = data.roomCode;
+    worldState.hostName = data.hostName || state.name;
+    applyWorldSnapshot(data, true);
+    renderTownShell();
+    startWorldPolling();
+  } catch {
+    const gen = rc || `KLS-${Math.floor(100 + Math.random() * 900)}`;
+    joinOpenWorld(gen);
+  }
+}
+
+function submitRoomGateJoin() {
+  const inp = $('#owRoomInput');
+  const code = (inp?.value || '').trim().toUpperCase();
+  if (state.role === 'teacher') teacherCreateRoom(code);
+  else joinOpenWorld(code);
+}
+
+function leaveOpenWorldRoom() {
+  const rc = worldState.roomCode;
+  if (rc && state.name) {
+    mqApi.worldLeave({ name: state.name, roomCode: rc }).catch(() => {});
+    broadcastWorldLeave();
+  }
+  stopWorldSync();
+  worldState.roomCode = '';
+  worldState.joined = false;
+  worldState.blockedReason = '';
+  renderTown();
+}
+
+function copyRoomCode() {
+  if (!worldState.roomCode) return;
+  navigator.clipboard?.writeText(worldState.roomCode).catch(() => {});
+  audio.play('coin');
+  const btn = $('#owCopyBtn');
+  if (btn) {
+    btn.textContent = '✅ Tersalin!';
+    setTimeout(() => { if ($('#owCopyBtn')) $('#owCopyBtn').textContent = '📋 Salin'; }, 1400);
+  }
+}
+
+function applyWorldSnapshot(data, isInitialJoin = false) {
+  worldState.players = data.players || [];
+  worldState.studentCount = data.studentCount || 0;
+  worldState.chat = data.chat || [];
+  worldState.settings = data.settings || worldState.settings;
+  if (data.quiz) worldState.quiz = data.quiz;
+
+  const myKey = state.name.toLowerCase();
+  const me = worldState.players.find(p => p.usernameKey === myKey);
+  if (me) {
+    if (isInitialJoin) {
+      const safe = clampPlazaPos(me.x || townPos.x, me.y || townPos.y);
+      townPos.x = safe.x;
+      townPos.y = safe.y;
+    }
+  } else if (state.role !== 'teacher' && worldState.joined) {
+    worldState.joined = false;
+    worldState.blockedReason = 'Sesi Ruang Tunggu diakhiri atau dikeluarkan oleh Guru.';
+    stopWorldSync();
+    return;
+  }
+
+  // Trigger overhead speech bubbles for new chat messages
+  if (worldState.chat.length) {
+    const lastId = worldState.chat[worldState.chat.length - 1].id || 0;
+    if (owLastChatId === 0) {
+      owLastChatId = lastId;
+    } else if (lastId > owLastChatId) {
+      worldState.chat.filter(c => (c.id || 0) > owLastChatId).forEach(c => {
+        const senderKey = (c.sender || '').toLowerCase();
+        if (!owActors[senderKey]) {
+          owActors[senderKey] = { rx: 50, ry: 68, dirX: 1, walkPhase: 0, walking: false, lastStride: 0 };
+        }
+        owActors[senderKey].chatMsg = c.text;
+        owActors[senderKey].chatUntil = Date.now() + 5500;
+      });
+      owLastChatId = lastId;
+    }
+  }
+
+  // Synchronize Kuis Materi Akhir state
+  const qz = worldState.quiz;
+  if (qz && qz.status === 'active') {
+    const cdLeftMs = Math.max(0, (qz.countdownLeft || 0) * 1000);
+    if (qz.startedAt && qz.startedAt !== worldQuizClient.startedAt) {
+      worldQuizClient = {
+        startedAt: qz.startedAt,
+        topic: qz.topic || 'all',
+        questions: qz.questions || [],
+        idx: 0,
+        answered: false,
+        chosenIdx: -1,
+        correctCount: 0,
+        score: 0,
+        streak: 0,
+        answers: [],
+        finished: false,
+        savedReward: false
+      };
+      owCountdownEndMs = Date.now() + cdLeftMs;
+      owLastCdNum = 0;
+      audio.play('chest');
+      startCountdownWatcher();
+    } else if (cdLeftMs > 0) {
+      owCountdownEndMs = Date.now() + cdLeftMs;
+    }
+  } else if (worldQuizClient.startedAt !== 0) {
+    worldQuizClient.startedAt = 0;
+    owCountdownEndMs = 0;
+    if (owCdInterval) { clearInterval(owCdInterval); owCdInterval = null; }
+  }
+}
+
+function startCountdownWatcher() {
+  if (owCdInterval) clearInterval(owCdInterval);
+  owCdInterval = setInterval(() => {
+    if (currentPage !== 'town' || !worldState.joined) {
+      clearInterval(owCdInterval);
+      owCdInterval = null;
+      return;
+    }
+    const leftMs = owCountdownEndMs - Date.now();
+    const numEl = $('#owCdNum');
+    if (leftMs <= 0) {
+      clearInterval(owCdInterval);
+      owCdInterval = null;
+      audio.play('win');
+      updateOpenWorldDOM();
+      return;
+    }
+    const sec = Math.ceil(leftMs / 1000);
+    if (sec !== owLastCdNum) {
+      owLastCdNum = sec;
+      audio.play('click');
+    }
+    if (numEl) numEl.textContent = String(sec);
+  }, 150);
+}
+
+function startWorldPolling() {
+  if (worldPollTimer) clearInterval(worldPollTimer);
+  worldPollTimer = setInterval(async () => {
+    if (currentPage !== 'town' || !worldState.joined || !worldState.roomCode) return;
+    try {
+      const data = await mqApi.worldState(worldState.roomCode, state.name);
+      if (data && data.ok) {
+        applyWorldSnapshot(data, false);
+        if (!worldState.joined) renderTownShell();
+        else updateOpenWorldDOM();
+      }
+    } catch {}
+  }, 900);
+}
+
+function getOwMode() {
+  if (!worldState.joined) return 'blocked';
+  if (worldState.quiz?.status === 'active') {
+    if (owCountdownEndMs > Date.now()) return 'countdown';
+    return state.role === 'teacher' ? 'quiz_teacher' : 'quiz_student';
+  }
+  return 'waiting';
+}
+
+async function renderTown() {
+  worldState.joined = false;
+  renderedOwMode = '';
+  owActors = {};
+  owDust = [];
+  owRipples = [];
+  owLastChatId = 0;
+
+  if (worldState.roomCode) {
+    app().innerHTML = `
+      <div class="wrap">
+        ${navBar()}
+        <div class="panel" style="text-align:center;padding:24px">
+          <h2 class="gh wood" style="font-size:1.7rem">🌍 Menghubungkan ke Room ${esc(worldState.roomCode)}…</h2>
+        </div>
+      </div>`;
+    joinOpenWorld(worldState.roomCode);
+    return;
+  }
+
+  if (state.role === 'teacher') {
+    try {
+      const d = await mqApi.worldRooms(state.name);
+      if (d && d.ok) worldState.teacherRooms = d.rooms || [];
+    } catch { worldState.teacherRooms = []; }
+  }
+  renderTownRoomGate();
+}
+
+function renderTownRoomGate() {
+  stopWorldSync();
+  const isTeacher = state.role === 'teacher';
+  const prevRooms = worldState.teacherRooms || [];
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="panel" style="max-width:560px;margin:16px auto;text-align:center;display:grid;gap:14px">
+        <h2 class="gh wood" style="font-size:1.75rem">
+          ${isTeacher ? '👑 Ruang Tunggu Kelas Guru' : '🔑 Gabung Ruang Tunggu Guru'}
+        </h2>
+        <p style="font-size:0.94rem;color:var(--ink-soft)">
+          ${isTeacher
+            ? 'Buat Kode Room khusus kelasmu agar siswa hanya masuk ke ruangan Anda dan tidak bercampur dengan kelas lain.'
+            : 'Masukkan <b>Kode Room</b> yang dibagikan oleh Gurumu untuk bergabung bersama teman sekelas.'}
+        </p>
+
+        ${worldState.blockedReason ? `<div style="padding:9px 12px;border-radius:10px;background:#fee2e2;border:2px solid #dc2626;color:#991b1b;font-weight:700">${esc(worldState.blockedReason)}</div>` : ''}
+
+        <form style="display:grid;gap:10px" onsubmit="event.preventDefault();submitRoomGateJoin()">
+          <input class="input-journal" id="owRoomInput" maxlength="12"
+            placeholder="${isTeacher ? 'Kode Room Khusus (kosongkan = acak otomatis)' : 'Masukkan Kode Room (Contoh: KLS-482)'}"
+            style="text-transform:uppercase;letter-spacing:0.08em">
+          ${isTeacher ? `
+            <button class="gbtn gbtn-green gbtn-lg gbtn-full" type="submit">
+              🏠 Buat &amp; Buka Room Kelas
+            </button>` : `
+            <button class="gbtn gbtn-gold gbtn-lg gbtn-full" type="submit">
+              🌍 Masuk ke Plaza Room
+            </button>`}
+        </form>
+
+        ${isTeacher && prevRooms.length ? `
+          <div style="border-top:2px solid #dec394;padding-top:10px;text-align:left;display:grid;gap:6px">
+            <b style="color:#543211;font-size:0.9rem">📋 Room Sebelumnya Milik Anda:</b>
+            ${prevRooms.slice(0, 4).map(r => `
+              <button class="gbtn gbtn-wood gbtn-sm gbtn-full" onclick="joinOpenWorld('${esc(r.roomCode)}')">
+                🔑 Masuk Kembali: ${esc(r.roomCode)} (${r.studentCount}/${r.maxCapacity} Siswa)
+              </button>`).join('')}
+          </div>` : ''}
+      </div>
+    </div>`;
+}
+
+function renderTownShell() {
+  if (!worldState.joined && worldState.blockedReason) {
+    renderTownRoomGate();
+    return;
+  }
+
+  const isTeacher = state.role === 'teacher';
+  renderedOwMode = '';
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="ow-layout">
+        <!-- Left: Walkable Plaza / Synchronized Kuis Materi Akhir Stage -->
+        <section class="panel" style="display:grid;gap:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <div>
+              <h2 class="gh wood" style="font-size:1.45rem">🌍 Open World: Ruang Tunggu Kuis</h2>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px">
+                <span class="badge-pill tnum" id="owRoomBadge">🔑 Kode Room: ${esc(worldState.roomCode)}</span>
+                <button class="gbtn gbtn-gold gbtn-sm" id="owCopyBtn" style="--h:30px;--cap:10px;font-size:0.78rem" onclick="copyRoomCode()">📋 Salin</button>
+                <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:10px;font-size:0.78rem" onclick="leaveOpenWorldRoom()">🚪 Ganti Room</button>
+              </div>
+            </div>
+            <span class="hud-plate tnum" id="owCapBadge">
+              👥 ${worldState.studentCount}/${worldState.settings.maxCapacity} Siswa ${worldState.settings.locked ? '🔒' : '🟢'}
+            </span>
+          </div>
+
+          <div class="ow-pin-banner" id="owAnnouncement">
+            📌 ${esc(worldState.settings.announcement || 'Berkumpul di Plaza!')}
+          </div>
+
+          <div id="owStageWrap"></div>
+        </section>
+
+        <!-- Right: Chat, Waiting Roster & Teacher Quiz Launch Controls -->
+        <aside class="panel" style="display:grid;gap:12px">
+          <h3 style="font-family:var(--f-display);color:#543211;font-size:1.3rem">
+            ${isTeacher ? '👑 Kendali Guru & Chat Kelas' : '💬 Obrolan Ruang Tunggu'}
+          </h3>
+
+          <ul class="ow-chat-log" id="owChatLog" aria-live="polite"></ul>
+
+          <form style="display:flex;gap:6px" onsubmit="event.preventDefault();sendWorldChat()">
+            <input class="input-journal" id="owChatInput" maxlength="100" placeholder="Kirim pesan ke teman…"
+              style="padding:8px 10px;font-size:0.92rem;text-align:left">
+            <button class="gbtn gbtn-gold gbtn-sm" type="submit">Kirim</button>
+          </form>
+
+          ${isTeacher ? `
+            <div style="border-top:2px solid #dec394;padding-top:10px;display:grid;gap:8px;background:rgba(255,250,235,0.6);padding:10px;border-radius:10px">
+              <b style="color:#9a3412">🚀 Mulai Kuis Materi Akhir</b>
+              <select class="input-journal" id="owQuizTopic" onchange="owTopicChoice=this.value" style="padding:7px 10px;font-size:0.88rem;text-align:left">
+                ${Object.entries(QUIZ_TOPIC_LABELS).map(([k, lbl]) => `
+                  <option value="${k}" ${owTopicChoice === k ? 'selected' : ''}>${lbl}</option>`).join('')}
+              </select>
+              <button class="gbtn gbtn-green gbtn-full" id="owStartQuizBtn" onclick="teacherStartFinalQuiz()">
+                <span>🚀 Mulai Kuis Materi Akhir (<b id="owReadyCount">${worldState.studentCount}</b> Siswa)!</span>
+              </button>
+              <button class="gbtn gbtn-red gbtn-sm" id="owResetQuizBtn" style="display:none" onclick="teacherResetQuiz()">
+                🔄 Akhiri Kuis &amp; Kembali ke Plaza
+              </button>
+            </div>
+
+            <div style="border-top:2px solid #dec394;padding-top:10px;display:grid;gap:8px">
+              <b style="color:#543211;font-size:0.9rem">⚙️ Pengaturan Ruang Terbatas</b>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button class="gbtn gbtn-sm ${worldState.settings.locked ? 'gbtn-green' : 'gbtn-red'}" id="owLockBtn" onclick="teacherToggleLock()">
+                  ${worldState.settings.locked ? '🔓 Buka Akses' : '🔒 Kunci Ruang'}
+                </button>
+                <button class="gbtn gbtn-sm gbtn-wood" onclick="teacherCycleCap()">👥 Batas: <span id="owCapVal">${worldState.settings.maxCapacity}</span></button>
+                <button class="gbtn gbtn-sm" onclick="openTeacherDashboard()">📊 Database</button>
+              </div>
+              <form style="display:flex;gap:6px" onsubmit="event.preventDefault();teacherAnnounce()">
+                <input class="input-journal" id="owAnnInput" maxlength="140" placeholder="Tulis pengumuman papan…"
+                  style="padding:7px 10px;font-size:0.86rem;text-align:left">
+                <button class="gbtn gbtn-gold gbtn-sm" type="submit">📌 Pasang</button>
+              </form>
+            </div>` : ''}
+
+          <div style="border-top:2px solid #dec394;padding-top:8px">
+            <b style="color:#543211;font-size:0.9rem">📋 Peserta di Plaza (<span id="owRosterCount">0</span>)</b>
+            <div id="owRoster" style="display:grid;gap:5px;margin-top:6px;max-height:210px;overflow-y:auto"></div>
+          </div>
+        </aside>
+      </div>
+    </div>`;
+
+  updateOpenWorldDOM();
+}
+
+function renderOwStage(mode) {
+  const wrap = $('#owStageWrap');
+  if (!wrap) return;
+  renderedOwMode = mode;
+  audio.setBgmTheme(mode === 'quiz_student' || mode === 'quiz_teacher' ? 'quiz' : 'adventure');
+
+  if (owRafId && mode !== 'waiting' && mode !== 'countdown') {
+    cancelAnimationFrame(owRafId);
+    owRafId = null;
+  }
+
+  if (mode === 'waiting' || mode === 'countdown') {
+    const cdSec = Math.max(1, Math.ceil((owCountdownEndMs - Date.now()) / 1000));
+    const hasCanvas = !!$('#owCanvas');
+    if (!hasCanvas) {
+      wrap.innerHTML = `
+        <div style="display:grid;gap:9px">
+          <div class="ow-wait-ribbon" id="owWaitRibbon">
+            <span><i class="ow-pulse-dot"></i>${state.role === 'teacher'
+              ? 'Semua siswa menunggu di Plaza. Klik "Mulai Kuis Materi Akhir" jika sudah lengkap!'
+              : 'Menunggu Guru memulai Kuis Materi Akhir… Gerak-gerakkan karaktermu!'}</span>
+          </div>
+          <div class="town-plaza" id="owPlazaBox">
+            <canvas id="owCanvas" width="800" height="600"></canvas>
+            <div class="ow-countdown-overlay" id="owCdOverlay" ${mode === 'countdown' ? '' : 'hidden'}>
+              <div>
+                <div style="font-family:var(--f-display);font-size:1.5rem;color:#fef3c7">BERSIAP KUIS MATERI AKHIR!</div>
+                <div class="ow-cd-num" id="owCdNum">${cdSec}</div>
+                <p style="font-weight:700;color:#e0f2fe">Topik: ${esc(QUIZ_TOPIC_LABELS[worldState.quiz?.topic || 'all'] || 'Campuran')}</p>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <small style="color:var(--ink-soft);font-weight:600">👆 Tap/seret di Plaza (HP) atau klik/tekan <b>WASD</b> (PC)</small>
+            <div style="display:flex;gap:5px">
+              ${['👋', '🔥', '💡', '🎉'].map(e => `
+                <button class="gbtn gbtn-sm gbtn-wood" style="--cap:10px;padding:3px 4px 5px" onclick="sendWorldEmote('${e}')">${e}</button>`).join('')}
+            </div>
+          </div>
+        </div>`;
+      bindOwPlazaEvents();
+      startOwCanvasLoop();
+    } else {
+      const ov = $('#owCdOverlay');
+      if (ov) ov.hidden = mode !== 'countdown';
+      const numEl = $('#owCdNum');
+      if (numEl && mode === 'countdown') numEl.textContent = String(cdSec);
+    }
+    return;
+  }
+
+  if (mode === 'quiz_student') {
+    renderQuizStudentStage();
+    return;
+  }
+
+  if (mode === 'quiz_teacher') {
+    wrap.innerHTML = `<div class="ow-quiz-stage" id="owLiveMonitor"></div>`;
+    updateTeacherMonitorDOM();
+  }
+}
+
+function updateOpenWorldDOM() {
+  const capBadge = $('#owCapBadge');
+  if (capBadge) {
+    capBadge.textContent = `👥 ${worldState.studentCount}/${worldState.settings.maxCapacity} Siswa ${worldState.settings.locked ? '🔒' : '🟢'}`;
+  }
+  const readyCount = $('#owReadyCount');
+  if (readyCount) readyCount.textContent = String(worldState.studentCount);
+
+  const ann = $('#owAnnouncement');
+  if (ann) ann.textContent = `📌 ${worldState.settings.announcement || 'Berkumpul di Plaza!'}`;
+
+  const lockBtn = $('#owLockBtn');
+  if (lockBtn) {
+    lockBtn.textContent = worldState.settings.locked ? '🔓 Buka Akses' : '🔒 Kunci Ruang';
+    lockBtn.className = `gbtn gbtn-sm ${worldState.settings.locked ? 'gbtn-green' : 'gbtn-red'}`;
+  }
+  const capVal = $('#owCapVal');
+  if (capVal) capVal.textContent = String(worldState.settings.maxCapacity);
+
+  const isActive = worldState.quiz?.status === 'active';
+  const startBtn = $('#owStartQuizBtn');
+  const resetBtn = $('#owResetQuizBtn');
+  const topicSel = $('#owQuizTopic');
+  if (startBtn) startBtn.style.display = isActive ? 'none' : '';
+  if (resetBtn) resetBtn.style.display = isActive ? '' : 'none';
+  if (topicSel) topicSel.disabled = isActive;
+
+  const mode = getOwMode();
+  if (mode !== renderedOwMode || mode === 'countdown') {
+    renderOwStage(mode);
+  } else if (mode === 'quiz_teacher') {
+    updateTeacherMonitorDOM();
+  } else if (mode === 'quiz_student' && worldQuizClient.finished) {
+    renderQuizStudentStage();
+  }
+
+  const chatLog = $('#owChatLog');
+  if (chatLog) {
+    chatLog.innerHTML = worldState.chat.map(c => `
+      <li>
+        <b style="color:${c.role === 'teacher' ? '#b91c1c' : '#0f5f7d'}">${c.role === 'teacher' ? '👑 ' : ''}${esc(c.sender)}</b>
+        <small style="color:#64748b">[${esc(c.time)}]</small>: ${esc(c.text)}
+      </li>`).join('') || '<li style="color:var(--ink-soft)">Belum ada pesan. Sapa temanmu sambil menunggu!</li>';
+    chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  const rosterCount = $('#owRosterCount');
+  if (rosterCount) rosterCount.textContent = String(worldState.players.length);
+
+  const roster = $('#owRoster');
+  if (roster) {
+    const isTeacher = state.role === 'teacher';
+    roster.innerHTML = worldState.players.map(p => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:5px 8px;border-radius:8px;background:#fffdf7;border:1.5px solid #dec394;font-size:0.82rem">
+        <div>
+          <b>${p.role === 'teacher' ? '👑 ' : ''}${esc(p.name)}</b>
+          <div style="color:var(--ink-soft)">${esc(p.activity)} · ⭐${p.stars || 0}</div>
+        </div>
+        ${isTeacher && p.role !== 'teacher'
+          ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:10px;font-size:0.74rem;padding:2px 4px 4px" onclick="teacherKick('${esc(p.name)}')">Keluarkan</button>`
+          : ''}
+      </div>`).join('');
+  }
+}
+
+// ── Realistic Walkable Plaza Canvas & Controls ────────────────────
+function bindOwPlazaEvents() {
+  const canvas = $('#owCanvas');
+  if (!canvas) return;
+
+  const setFromPtr = (e, showRipple) => {
+    const rect = canvas.getBoundingClientRect();
+    const px = ((e.clientX - rect.left) / rect.width) * 100;
+    const py = ((e.clientY - rect.top) / rect.height) * 100;
+    const safe = clampPlazaPos(px, py);
+    owInput.target = safe;
+    if (showRipple) {
+      owRipples.push({ x: safe.x, y: safe.y, t: 1.0 });
+      audio.play('click');
+    }
+  };
+
+  canvas.addEventListener('pointerdown', e => {
+    owInput.pointerDown = true;
+    canvas.setPointerCapture?.(e.pointerId);
+    setFromPtr(e, true);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (owInput.pointerDown) setFromPtr(e, false);
+  });
+  canvas.addEventListener('pointerup', () => { owInput.pointerDown = false; });
+  canvas.addEventListener('pointercancel', () => { owInput.pointerDown = false; });
+
+  if (!owKeyBound) {
+    owKeyBound = true;
+    const keyMap = {
+      ArrowUp: 'up', KeyW: 'up', w: 'up', W: 'up',
+      ArrowDown: 'down', KeyS: 'down', s: 'down', S: 'down',
+      ArrowLeft: 'left', KeyA: 'left', a: 'left', A: 'left',
+      ArrowRight: 'right', KeyD: 'right', d: 'right', D: 'right'
+    };
+    window.addEventListener('keydown', e => {
+      if (currentPage !== 'town' || renderedOwMode !== 'waiting') return;
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const k = keyMap[e.code] || keyMap[e.key];
+      if (k) {
+        e.preventDefault();
+        owInput.keys[k] = true;
+        owInput.target = null;
+      }
+    });
+    window.addEventListener('keyup', e => {
+      const k = keyMap[e.code] || keyMap[e.key];
+      if (k) delete owInput.keys[k];
+    });
+  }
+}
+
+function startOwCanvasLoop() {
+  if (owRafId) cancelAnimationFrame(owRafId);
+  owLastFrameTs = performance.now();
+
+  const loop = now => {
+    const canvas = $('#owCanvas');
+    if (!canvas || currentPage !== 'town' || !worldState.joined) {
+      owRafId = null;
+      return;
+    }
+    const dt = Math.min(0.05, Math.max(0.001, (now - owLastFrameTs) / 1000));
+    owLastFrameTs = now;
+
+    if (renderedOwMode === 'waiting' || renderedOwMode === 'countdown') {
+      stepOpenWorld(dt, now);
+      drawOpenWorldCanvas(canvas, now / 1000);
+    }
+    owRafId = requestAnimationFrame(loop);
+  };
+  owRafId = requestAnimationFrame(loop);
+}
+
+function stepOpenWorld(dt, nowMs) {
+  const myKey = state.name.toLowerCase();
+  if (!owActors[myKey]) {
+    owActors[myKey] = { rx: townPos.x, ry: townPos.y, dirX: 1, walkPhase: 0, walking: false, lastStride: 0 };
+  }
+
+  let vx = 0, vy = 0;
+  if (owInput.keys.left) vx -= 1;
+  if (owInput.keys.right) vx += 1;
+  if (owInput.keys.up) vy -= 1;
+  if (owInput.keys.down) vy += 1;
+
+  let moved = false;
+  if (vx !== 0 || vy !== 0) {
+    const len = Math.hypot(vx, vy);
+    vx /= len;
+    vy /= len;
+    const next = clampPlazaPos(townPos.x + vx * 21 * dt, townPos.y + vy * 26 * dt);
+    if (Math.hypot(next.x - townPos.x, next.y - townPos.y) > 0.01) {
+      townPos = next;
+      moved = true;
+      owMoveDirty = true;
+    }
+    if (Math.abs(vx) > 0.05) owActors[myKey].dirX = vx > 0 ? 1 : -1;
+  } else if (owInput.target) {
+    let dx = owInput.target.x - townPos.x;
+    let dy = owInput.target.y - townPos.y;
+    const dist = Math.hypot(dx * 0.8, dy * 0.6);
+    if (dist < 0.75) {
+      townPos.x = owInput.target.x;
+      townPos.y = owInput.target.y;
+      owInput.target = null;
+      syncWalkToServer(true);
+    } else {
+      // Gentle tangential nudge if blocked directly opposite fountain center
+      const fdx = (townPos.x - FOUNTAIN_OBS.cx) / FOUNTAIN_OBS.rx;
+      const fdy = (townPos.y - FOUNTAIN_OBS.cy) / FOUNTAIN_OBS.ry;
+      if (Math.hypot(fdx, fdy) < 1.12 && (dx * fdx + dy * fdy) < 0) {
+        const tx = -fdy, ty = fdx;
+        const side = (dx * tx + dy * ty) >= 0 ? 1 : -1;
+        dx += tx * side * 12;
+        dy += ty * side * 12;
+      }
+      const stepLen = Math.hypot(dx, dy) || 1;
+      const nx = townPos.x + (dx / stepLen) * 21 * dt;
+      const ny = townPos.y + (dy / stepLen) * 25 * dt;
+      const safe = clampPlazaPos(nx, ny);
+      if (Math.hypot(safe.x - townPos.x, safe.y - townPos.y) < 0.02) {
+        owInput.target = null;
+        syncWalkToServer(true);
+      } else {
+        if (Math.abs(dx) > 0.1) owActors[myKey].dirX = dx > 0 ? 1 : -1;
+        townPos = safe;
+        moved = true;
+        owMoveDirty = true;
+      }
+    }
+  }
+
+  // Animate my actor
+  const meAct = owActors[myKey];
+  meAct.rx = townPos.x;
+  meAct.ry = townPos.y;
+  meAct.walking = moved;
+  if (moved) {
+    meAct.walkPhase += dt * 13.5;
+    const strideTick = Math.floor(meAct.walkPhase / Math.PI);
+    if (strideTick !== meAct.lastStride) {
+      meAct.lastStride = strideTick;
+      owDust.push({ x: meAct.rx, y: meAct.ry + 0.5, r: 2.5, a: 0.5 });
+    }
+  }
+
+  if (owMoveDirty && (nowMs - owLastMoveSync > 220 || !moved)) {
+    syncWalkToServer(!moved);
+  }
+
+  // Smooth 60fps interpolation for remote classmates
+  const activeKeys = new Set([myKey]);
+  worldState.players.forEach(p => {
+    const k = p.usernameKey;
+    activeKeys.add(k);
+    if (k === myKey) return;
+    if (!owActors[k]) {
+      owActors[k] = { rx: p.x || 50, ry: p.y || 68, dirX: 1, walkPhase: 0, walking: false, lastStride: 0 };
+    }
+    const act = owActors[k];
+    const tx = p.x ?? act.rx;
+    const ty = p.y ?? act.ry;
+    const dx = tx - act.rx;
+    const dy = ty - act.ry;
+    const d = Math.hypot(dx, dy);
+    if (d > 0.12) {
+      const kLerp = Math.min(1, dt * 8.5);
+      act.rx += dx * kLerp;
+      act.ry += dy * kLerp;
+      act.walking = true;
+      act.walkPhase += dt * 13;
+      if (Math.abs(dx) > 0.05) act.dirX = dx > 0 ? 1 : -1;
+      const strideTick = Math.floor(act.walkPhase / Math.PI);
+      if (strideTick !== act.lastStride) {
+        act.lastStride = strideTick;
+        owDust.push({ x: act.rx, y: act.ry + 0.5, r: 2.2, a: 0.42 });
+      }
+    } else {
+      act.walking = false;
+    }
+  });
+  Object.keys(owActors).forEach(k => { if (!activeKeys.has(k)) delete owActors[k]; });
+
+  // Decay dust puffs & click ripples
+  for (let i = owDust.length - 1; i >= 0; i--) {
+    owDust[i].r += dt * 12;
+    owDust[i].a -= dt * 1.1;
+    if (owDust[i].a <= 0) owDust.splice(i, 1);
+  }
+  for (let i = owRipples.length - 1; i >= 0; i--) {
+    owRipples[i].t -= dt * 1.8;
+    if (owRipples[i].t <= 0) owRipples.splice(i, 1);
+  }
+}
+
+async function syncWalkToServer(forceFinal = false) {
+  owMoveDirty = false;
+  owLastMoveSync = performance.now();
+  if (!worldState.roomCode) return;
+  if (worldState.offlineMode) {
+    const me = buildLocalPlayerObj();
+    const idx = worldState.players.findIndex(p => p.usernameKey === me.usernameKey);
+    if (idx >= 0) worldState.players[idx] = me;
+    if (worldBC) worldBC.postMessage({ type: 'move', roomCode: worldState.roomCode, player: me });
+    return;
+  }
+  try {
+    const data = await mqApi.worldMove({ roomCode: worldState.roomCode, name: state.name, x: townPos.x, y: townPos.y, activity: 'Menunggu di Plaza', equipped: state.equipped });
+    if (forceFinal && data && data.ok) applyWorldSnapshot(data, false);
+  } catch {}
+}
+
+function hashStr(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h) + s.charCodeAt(i);
+  return Math.abs(h);
+}
+
+function drawOpenWorldCanvas(canvas, t) {
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  // 1. Background cobblestone plaza
+  if (owPlazaImg.complete && owPlazaImg.naturalWidth > 0) {
+    ctx.drawImage(owPlazaImg, 0, 0, W, H);
+  } else {
+    ctx.fillStyle = '#d6c3a1';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // 2. Animated fountain crystal sparkle & water ripples
+  ctx.save();
+  for (let r = 0; r < 2; r++) {
+    const p = ((t * 0.45 + r * 0.5) % 1);
+    ctx.strokeStyle = `rgba(125, 211, 252, ${(1 - p) * 0.45})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(400, 232, 34 + p * 48, 17 + p * 24, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // Crystal top shimmer
+  const sparkA = 0.25 + 0.2 * Math.sin(t * 3.5);
+  const gFnt = ctx.createRadialGradient(400, 120, 2, 400, 120, 44);
+  gFnt.addColorStop(0, `rgba(125, 211, 252, ${sparkA})`);
+  gFnt.addColorStop(1, 'rgba(125, 211, 252, 0)');
+  ctx.fillStyle = gFnt;
+  ctx.beginPath();
+  ctx.arc(400, 120, 44, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 3. Soft warm street lamp flicker glow
+  ctx.globalCompositeOperation = 'screen';
+  PLAZA_LAMPS.forEach((lp, i) => {
+    const px = lp.x * 8, py = lp.y * 6;
+    const flick = 0.14 + 0.04 * Math.sin(t * 4.2 + i * 1.7);
+    const gl = ctx.createRadialGradient(px, py, 2, px, py, 32);
+    gl.addColorStop(0, `rgba(253, 224, 71, ${flick})`);
+    gl.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = gl;
+    ctx.beginPath();
+    ctx.arc(px, py, 32, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.restore();
+
+  // 4. Target destination waypoint + click ripples
+  if (owInput.target) {
+    const tx = owInput.target.x * 8, ty = owInput.target.y * 6;
+    const pulse = 1 + 0.14 * Math.sin(t * 7);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(tx, ty, 13 * pulse, 7 * pulse, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
+    ctx.fill();
+    ctx.restore();
+  }
+  owRipples.forEach(rp => {
+    const px = rp.x * 8, py = rp.y * 6;
+    const rad = (1 - rp.t) * 24 + 6;
+    ctx.save();
+    ctx.strokeStyle = `rgba(56, 189, 248, ${rp.t * 0.85})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(px, py, rad, rad * 0.55, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // 5. Footstep dust puffs
+  owDust.forEach(d => {
+    ctx.fillStyle = `rgba(245, 235, 215, ${Math.max(0, d.a)})`;
+    ctx.beginPath();
+    ctx.arc(d.x * 8, d.y * 6, d.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 6. Y-Sorted Players
+  const myKey = state.name.toLowerCase();
+  const list = worldState.players.map(p => {
+    const act = owActors[p.usernameKey] || { rx: p.x || townPos.x, ry: p.y || townPos.y, dirX: 1, walkPhase: 0, walking: false };
+    return { p, act, isMe: p.usernameKey === myKey };
+  });
+  if (!list.some(it => it.isMe)) {
+    const act = owActors[myKey] || { rx: townPos.x, ry: townPos.y, dirX: 1, walkPhase: 0, walking: false };
+    list.push({ p: buildLocalPlayerObj(), act, isMe: true });
+  }
+  list.sort((a, b) => a.act.ry - b.act.ry);
+  list.forEach(item => drawPlazaCharacter(ctx, item.p, item.act, item.isMe, t));
+}
+
+function drawPlazaCharacter(ctx, p, act, isMe, t) {
+  const x = act.rx * 8;
+  const y = act.ry * 6;
+  const sc = 0.9 + (act.ry / 100) * 0.25;
+  const isT = p.role === 'teacher';
+  const h = hashStr(p.usernameKey || p.name || 'a');
+  const pal = isT ? { coat: '#dc2626', trim: '#fbbf24' } : STUDENT_PALETTES[h % STUDENT_PALETTES.length];
+  const stride = act.walking ? Math.sin(act.walkPhase) : 0;
+  const bob = act.walking ? Math.abs(Math.sin(act.walkPhase)) * 4.5 : Math.sin(t * 2.4 + (h % 7)) * 1.4;
+  const face = act.dirX >= 0 ? 1 : -1;
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(sc, sc);
+
+  // Highlight selection ring under local player
+  if (isMe) {
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.92)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 22, 10, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.36)';
+  ctx.beginPath();
+  ctx.ellipse(0, 2, 16 - bob * 0.2, 7.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Animated stepping boots peeking under the 3D portrait crest
+  ctx.fillStyle = '#451a03';
+  ctx.strokeStyle = '#1e1b18';
+  ctx.lineWidth = 1.6;
+  const lBootY = -1 + stride * 4.2;
+  const rBootY = -1 - stride * 4.2;
+  ctx.beginPath();
+  ctx.ellipse(-6.5 - stride * 2.2, lBootY, 5.2, 3.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(6.5 + stride * 2.2, rBootY, 5.2, 3.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Flowing cloak / starlight cape behind portrait crest
+  const eq = (isMe ? state.equipped : p.equipped) || {};
+  const headCenterY = -26 - bob;
+  if (isT || eq.cape === 'cape-star') {
+    ctx.fillStyle = isT ? '#991b1b' : '#1d4ed8';
+    ctx.beginPath();
+    ctx.moveTo(-14, headCenterY + 6);
+    ctx.lineTo(14, headCenterY + 6);
+    ctx.lineTo(19 - stride * 2.2, -3);
+    ctx.lineTo(-19 - stride * 2.2, -3);
+    ctx.closePath();
+    ctx.fill();
+    if (!isT && eq.cape === 'cape-star') {
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.arc(-stride * 1.4, -10, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 3D AI Hero Portrait Crest Medallion (matches Explorer art, zero boxy shapes!)
+  ctx.save();
+  ctx.translate(0, headCenterY);
+  ctx.rotate(stride * 0.08);
+  const rad = isT ? 20 : 18;
+
+  // Outer golden/palette ring
+  ctx.fillStyle = eq.hat === 'hat-gold' && !isT ? '#f59e0b' : pal.coat;
+  ctx.beginPath();
+  ctx.arc(0, 0, rad + 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = isT || eq.hat === 'hat-gold' ? '#fde047' : '#fffdf7';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  // Clipped 3D AI Hero portrait inside crest (mirrored smoothly by facing direction)
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, rad, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.scale(face, 1);
+  if (owHeroImg.complete && owHeroImg.naturalWidth > 0) {
+    ctx.drawImage(owHeroImg, -rad, -rad, rad * 2, rad * 2);
+  } else {
+    ctx.fillStyle = '#0284c7';
+    ctx.fillRect(-rad, -rad, rad * 2, rad * 2);
+  }
+  ctx.restore();
+
+  // Subtle top glossy highlight rim
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(0, 0, rad - 1, Math.PI * 1.15, Math.PI * 1.85);
+  ctx.stroke();
+
+  // Royal Golden Crown atop Teacher medallion or Golden Cowboy Crest from Shop
+  if (isT) {
+    ctx.fillStyle = '#fbbf24';
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-9, -rad - 1);
+    ctx.lineTo(-11, -rad - 11);
+    ctx.lineTo(-4, -rad - 5);
+    ctx.lineTo(0, -rad - 14);
+    ctx.lineTo(4, -rad - 5);
+    ctx.lineTo(11, -rad - 11);
+    ctx.lineTo(9, -rad - 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (eq.hat === 'hat-gold') {
+    ctx.fillStyle = '#fbbf24';
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(0, -rad - 2, 13, 3.6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('🤠', 0, -rad - 8);
+  }
+  ctx.restore();
+
+  // Floating Pet Companion (🦊 Rubah Angka / 🦉 Burung Hantu Bijak)
+  const petIco = petIconFromEq(eq);
+  if (petIco) {
+    const px = -face * 24;
+    const py = headCenterY + 5 + Math.sin(t * 4.2 + h) * 3.5;
+    ctx.save();
+    ctx.fillStyle = '#fffdf7';
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(px, py, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(petIco, px, py + 1);
+    ctx.restore();
+  }
+
+  // Nameplate pill
+  const label = (isT ? '👑 ' : '') + p.name + (isMe ? ' (Anda)' : '');
+  ctx.font = '700 11.5px "Fredoka", sans-serif';
+  const tw = Math.max(44, ctx.measureText(label).width + 14);
+  const pillY = 12;
+  ctx.fillStyle = isT ? '#dc2626' : (isMe ? '#fbbf24' : 'rgba(15, 23, 42, 0.88)');
+  ctx.strokeStyle = isT ? '#fff' : (isMe ? '#543211' : '#cbd5e1');
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.roundRect(-tw / 2, pillY, tw, 18, 6);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = isMe && !isT ? '#3d2109' : '#fff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 0, pillY + 9.5);
+
+  const headY = headCenterY - (isT ? 24 : 18);
+
+  // Floating Emote
+  const nowSec = Date.now() / 1000;
+  if (p.emote && nowSec - (p.emoteAt || 0) < 4.2) {
+    const eBob = Math.sin(t * 7) * 2.5;
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = '#94622b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-14, headY - 26 + eBob, 28, 22, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '14px sans-serif';
+    ctx.fillText(p.emote, 0, headY - 14 + eBob);
+  }
+
+  // Floating Speech Bubble
+  if (act.chatMsg && Date.now() < (act.chatUntil || 0)) {
+    const txt = act.chatMsg.length > 26 ? `${act.chatMsg.slice(0, 25)}…` : act.chatMsg;
+    ctx.font = '600 11px "Fredoka", sans-serif';
+    const bw = Math.max(48, ctx.measureText(txt).width + 16);
+    const by = headY - 30;
+    ctx.fillStyle = '#fffdf7';
+    ctx.strokeStyle = '#543211';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(-bw / 2, by, bw, 22, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#1e293b';
+    ctx.fillText(txt, 0, by + 11.5);
+  }
+
+  ctx.restore();
+}
+
+// ── Synchronized Kuis Materi Akhir (Student & Teacher Live Monitor) ─
+function renderQuizStudentStage() {
+  const wrap = $('#owStageWrap');
+  if (!wrap) return;
+  const qz = worldQuizClient;
+  const total = qz.questions.length || 1;
+  const topicName = QUIZ_TOPIC_LABELS[qz.topic] || 'Kuis Materi Akhir';
+
+  if (qz.finished || qz.idx >= total) {
+    if (!qz.savedReward) {
+      qz.savedReward = true;
+      const coinBonus = 25 + qz.correctCount * 15;
+      state.addCoins(coinBonus);
+      if (qz.correctCount === total) state.unlockBadge('perfect-mission');
+      state.save('Selesai Kuis Materi Akhir');
+      createConfetti(30);
+      audio.play('win');
+    }
+    const acc = Math.round((qz.correctCount / total) * 100);
+    const results = Object.values(worldState.quiz?.results || {})
+      .filter(r => r.role !== 'teacher')
+      .sort((a, b) => (b.score - a.score) || (b.correct - a.correct));
+
+    wrap.innerHTML = `
+      <div class="ow-quiz-stage" style="text-align:center">
+        <h3 class="gh wood" style="font-size:1.7rem">🏆 Kuis Materi Akhir Selesai!</h3>
+        <div class="stat-tiles">
+          <div class="stat-tile"><b>${qz.score}</b><span>Total Skor</span></div>
+          <div class="stat-tile"><b>${qz.correctCount}/${total} (${acc}%)</b><span>Jawaban Benar</span></div>
+          <div class="stat-tile"><b>+${25 + qz.correctCount * 15}</b><span>Koin Bonus</span></div>
+        </div>
+        ${results.length ? `
+          <div style="text-align:left;display:grid;gap:8px;margin-top:4px">
+            <b style="color:#543211;font-size:0.95rem">🥇 Podium Juara Kuis Kelas:</b>
+            <div class="podium-row" style="margin-top:0">
+              ${[results[1], results[0], results[2]].map((r, i) => {
+                if (!r) return '<div></div>';
+                const cls = ['silver', 'gold', 'bronze'][i];
+                const med = ['🥈', '🥇', '🥉'][i];
+                return `
+                  <div class="podium-col">
+                    <b style="font-size:0.86rem;color:#543211">${med} ${esc(r.name)}</b>
+                    <div class="podium-step ${cls} tnum" style="min-height:${[64, 84, 54][i]}px">
+                      <span>#${[2, 1, 3][i]}</span>
+                      <small>${r.score} pts</small>
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>
+            ${results.slice(3, 8).map((r, i) => `
+              <div class="ow-live-row">
+                <span><b>#${i + 4} ${esc(r.name)}</b> ${r.finished ? '✅' : `⏳ (${r.answered}/${r.total})`}</span>
+                <b class="tnum" style="color:#0f5f7d">${r.score} pts · ${r.correct} benar</b>
+              </div>`).join('')}
+          </div>` : ''}
+        <p style="font-size:0.86rem;color:var(--ink-soft);font-weight:600">
+          Menunggu Guru menutup sesi kuis, atau kembali ke Lobby kapan saja.
+        </p>
+        <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+          <button class="gbtn gbtn-gold" onclick="navigate('lobby')">🏠 Kembali ke Lobby</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const q = qz.questions[qz.idx];
+  wrap.innerHTML = `
+    <div class="ow-quiz-stage">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <span class="badge-pill">📘 ${esc(topicName)} · Soal ${qz.idx + 1}/${total}</span>
+        <span class="hud-plate tnum">⭐ Skor: ${qz.score} · 🔥 Streak: ${qz.streak}</span>
+      </div>
+      <div class="q-box">${formatMathHTML(q.text)}</div>
+      <div class="opts-grid">
+        ${q.options.map((opt, oi) => {
+          let cls = 'opt-btn';
+          if (qz.answered) {
+            if (oi === q.correct) cls += ' correct';
+            else if (oi === qz.chosenIdx) cls += ' wrong';
+          }
+          return `
+            <button class="${cls}" ${qz.answered ? 'disabled' : ''} onclick="submitOwQuizAnswer(${oi})">
+              <span class="opt-key">${LABELS[oi]}</span>
+              <span>${formatMathHTML(opt)}</span>
+            </button>`;
+        }).join('')}
+      </div>
+      ${qz.answered ? `
+        <div class="explain-box ${qz.chosenIdx === q.correct ? '' : 'wrong'}">
+          <strong>${qz.chosenIdx === q.correct ? '🎉 Benar!' : '💡 Kurang Tepat!'}</strong>
+          ${formatMathHTML(q.explanation || '')}
+        </div>
+        <button class="gbtn gbtn-gold gbtn-full" onclick="nextOwQuizQuestion()">
+          ${qz.idx + 1 >= total ? '🏁 Lihat Hasil & Peringkat Kelas' : 'Lanjut ke Soal Berikutnya →'}
+        </button>` : ''}
+    </div>`;
+}
+
+async function submitOwQuizAnswer(optIdx) {
+  const qz = worldQuizClient;
+  if (qz.answered) return;
+  const q = qz.questions[qz.idx];
+  qz.answered = true;
+  qz.chosenIdx = optIdx;
+  const isRight = optIdx === q.correct;
+
+  state.totalAnswered++;
+  if (isRight) {
+    state.totalCorrect++;
+    state.currentStreak++;
+    state.bestStreak = Math.max(state.bestStreak, state.currentStreak);
+    qz.streak++;
+    qz.correctCount++;
+    qz.score += 100 + Math.min(50, (qz.streak - 1) * 15);
+    audio.play('correct');
+  } else {
+    state.currentStreak = 0;
+    qz.streak = 0;
+    audio.play('wrong');
+  }
+
+  const total = qz.questions.length || 1;
+  const answeredCount = qz.idx + 1;
+  const isFinishedNow = answeredCount >= total;
+  if (isFinishedNow) qz.finished = true;
+
+  renderQuizStudentStage();
+  await reportOwQuizProgress(answeredCount, qz.correctCount, total, qz.score, isFinishedNow);
+}
+
+function nextOwQuizQuestion() {
+  const qz = worldQuizClient;
+  qz.idx++;
+  qz.answered = false;
+  qz.chosenIdx = -1;
+  if (qz.idx >= qz.questions.length) qz.finished = true;
+  audio.play('click');
+  renderQuizStudentStage();
+}
+
+async function reportOwQuizProgress(answered, correct, total, score, finished) {
+  const entry = {
+    roomCode: worldState.roomCode,
+    name: state.name,
+    role: state.role,
+    avatar: state.avatar,
+    answered,
+    correct,
+    total,
+    score,
+    finished,
+    updatedAt: Date.now() / 1000
+  };
+  if (worldState.offlineMode) {
+    worldState.quiz.results = worldState.quiz.results || {};
+    worldState.quiz.results[state.name.toLowerCase()] = entry;
+    if (worldBC) worldBC.postMessage({ type: 'quiz_prog', roomCode: worldState.roomCode, key: state.name.toLowerCase(), entry });
+    return;
+  }
+  try {
+    const data = await mqApi.worldQuizProgress(entry);
+    if (data && data.ok) applyWorldSnapshot(data, false);
+  } catch {}
+}
+
+function updateTeacherMonitorDOM() {
+  const box = $('#owLiveMonitor');
+  if (!box) return;
+  const qz = worldState.quiz || {};
+  const totalQ = (qz.questions || []).length || 8;
+  const students = worldState.players.filter(p => p.role !== 'teacher');
+  const resultsMap = qz.results || {};
+
+  // Merge waiting students + submitted quiz results
+  const rowsMap = new Map();
+  students.forEach(s => {
+    rowsMap.set(s.usernameKey, {
+      name: s.name,
+      answered: 0,
+      correct: 0,
+      total: totalQ,
+      score: 0,
+      finished: false
+    });
+  });
+  Object.entries(resultsMap).forEach(([k, r]) => {
+    if (r.role !== 'teacher') rowsMap.set(k, r);
+  });
+
+  const rows = [...rowsMap.values()].sort((a, b) => (b.score - a.score) || (b.answered - a.answered));
+  const finishedCount = rows.filter(r => r.finished).length;
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <h3 class="gh wood" style="font-size:1.5rem">📊 Monitor Live: Kuis Materi Akhir</h3>
+      <span class="badge-pill tnum">${finishedCount}/${rows.length} Siswa Selesai</span>
+    </div>
+    <p style="font-size:0.9rem;color:var(--ink-soft);font-weight:600">
+      Topik: <b>${esc(QUIZ_TOPIC_LABELS[qz.topic || 'all'] || 'Campuran')}</b> · Total Soal: <b>${totalQ}</b>
+    </p>
+    <div style="display:grid;gap:8px;max-height:360px;overflow-y:auto">
+      ${rows.map((r, i) => {
+        const pct = Math.min(100, Math.round(((r.answered || 0) / (r.total || totalQ)) * 100));
+        return `
+          <div class="ow-live-row" style="display:grid;gap:6px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <b>#${i + 1} ${esc(r.name)}</b>
+              <span class="tnum" style="font-weight:700;color:${r.finished ? '#15803d' : '#0f5f7d'}">
+                ${r.finished ? '✅ Selesai' : `⏳ Soal ${Math.min((r.answered || 0) + 1, r.total || totalQ)}/${r.total || totalQ}`}
+                · ${r.score} pts (${r.correct} benar)
+              </span>
+            </div>
+            <div class="ow-live-bar"><i style="width:${pct}%"></i></div>
+          </div>`;
+      }).join('') || '<p style="color:var(--ink-soft)">Belum ada siswa dalam sesi kuis ini.</p>'}
+    </div>
+    <button class="gbtn gbtn-red gbtn-full" onclick="teacherResetQuiz()">
+      🔄 Akhiri Kuis &amp; Kembali ke Ruang Tunggu Plaza
+    </button>`;
+}
+
+// ── Chat, Emotes & Teacher Admin Actions ──────────────────────────
+async function sendWorldEmote(emote) {
+  audio.play('coin');
+  if (worldState.offlineMode) {
+    const me = buildLocalPlayerObj(emote);
+    const idx = worldState.players.findIndex(p => p.usernameKey === me.usernameKey);
+    if (idx >= 0) worldState.players[idx] = me;
+    if (worldBC) worldBC.postMessage({ type: 'move', roomCode: worldState.roomCode, player: me });
+    updateOpenWorldDOM();
+    return;
+  }
+  try {
+    const data = await mqApi.worldMove({ roomCode: worldState.roomCode, name: state.name, emote });
+    if (data && data.ok) applyWorldSnapshot(data, false);
+  } catch {}
+}
+
+async function sendWorldChat() {
+  const inp = $('#owChatInput');
+  const text = (inp?.value || '').trim();
+  if (!text) return;
+  inp.value = '';
+  audio.play('click');
+
+  if (worldState.offlineMode) {
+    const entry = { id: Date.now(), sender: state.name, role: state.role, text, time: new Date().toTimeString().slice(0, 5) };
+    worldState.chat.push(entry);
+    const myKey = state.name.toLowerCase();
+    if (owActors[myKey]) {
+      owActors[myKey].chatMsg = text;
+      owActors[myKey].chatUntil = Date.now() + 5500;
+    }
+    if (worldBC) worldBC.postMessage({ type: 'chat', roomCode: worldState.roomCode, entry });
+    updateOpenWorldDOM();
+    return;
+  }
+  try {
+    const data = await mqApi.worldChat({ roomCode: worldState.roomCode, name: state.name, role: state.role, text });
+    if (data && data.ok) { applyWorldSnapshot(data, false); updateOpenWorldDOM(); }
+  } catch {}
+}
+
+async function teacherWorldAction(action, value) {
+  if (state.role !== 'teacher') return;
+  audio.play('click');
+  if (worldState.offlineMode) {
+    if (action === 'announce') worldState.settings.announcement = value;
+    else if (action === 'lock') worldState.settings.locked = !!value;
+    else if (action === 'capacity') worldState.settings.maxCapacity = value;
+    else if (action === 'start_quiz') {
+      const qObj = {
+        status: 'active',
+        topic: value.topic || 'all',
+        countdownLeft: value.countdownSec || 3,
+        startedAt: Date.now() / 1000,
+        questions: value.questions || [],
+        results: {}
+      };
+      applyWorldSnapshot({ players: worldState.players, studentCount: worldState.studentCount, chat: worldState.chat, settings: worldState.settings, quiz: qObj }, false);
+      if (worldBC) worldBC.postMessage({ type: 'quiz', roomCode: worldState.roomCode, quiz: qObj });
+      updateOpenWorldDOM();
+      return;
+    } else if (action === 'reset_quiz') {
+      const qObj = { status: 'waiting', topic: 'all', countdownLeft: 0, startedAt: 0, questions: [], results: {} };
+      applyWorldSnapshot({ players: worldState.players, studentCount: worldState.studentCount, chat: worldState.chat, settings: worldState.settings, quiz: qObj }, false);
+      if (worldBC) worldBC.postMessage({ type: 'quiz', roomCode: worldState.roomCode, quiz: qObj });
+      updateOpenWorldDOM();
+      return;
+    }
+    if (worldBC) worldBC.postMessage({ type: 'admin', roomCode: worldState.roomCode, settings: worldState.settings });
+    updateOpenWorldDOM();
+    return;
+  }
+  try {
+    const data = await mqApi.worldAdmin({ roomCode: worldState.roomCode, name: state.name, role: state.role, action, value });
+    if (data && data.ok) { applyWorldSnapshot(data, false); updateOpenWorldDOM(); }
+  } catch {}
+}
+
+function teacherStartFinalQuiz() {
+  if (state.role !== 'teacher') return;
+  const topic = $('#owQuizTopic')?.value || owTopicChoice || 'all';
+  const islandIds = (window.MATH_DATA && window.MATH_DATA.islands)
+    ? window.MATH_DATA.islands.map(i => i.id)
+    : ['bilangan-bulat', 'pecahan', 'himpunan', 'aljabar', 'persamaan-linear', 'pythagoras', 'statistika', 'peluang', 'aritmetika'];
+  let questions = [];
+  if (topic === 'all') {
+    shuffle(islandIds).slice(0, 8).forEach(id => questions.push(window.generateQuestion(id)));
+    questions = shuffle(questions);
+  } else {
+    for (let i = 0; i < 8; i++) questions.push(window.generateQuestion(topic));
+  }
+  teacherWorldAction('start_quiz', { topic, questions, countdownSec: 3 });
+}
+
+function teacherResetQuiz() {
+  if (state.role !== 'teacher') return;
+  teacherWorldAction('reset_quiz', true);
+}
+
+function teacherToggleLock() { teacherWorldAction('lock', !worldState.settings.locked); }
+function teacherCycleCap() {
+  const opts = [10, 20, 25, 30];
+  const cur = opts.indexOf(worldState.settings.maxCapacity);
+  teacherWorldAction('capacity', opts[(cur + 1) % opts.length]);
+}
+function teacherAnnounce() {
+  const inp = $('#owAnnInput');
+  const msg = (inp?.value || '').trim();
+  if (!msg) return;
+  inp.value = '';
+  teacherWorldAction('announce', msg);
+}
+function teacherKick(name) {
+  if (confirm(`Keluarkan ${name} dari Ruang Tunggu Open World?`)) {
+    teacherWorldAction('kick', name);
+  }
+}
+
+// ── 4. MINI KALKULATOR PERTEMPURAN (with History) ─────────────────
+let calcExpr = '';
+let calcHistory = [];
+
+function openCalcModal() {
+  audio.play('click');
+  if ($('#calc-modal')) return;
+  const m = document.createElement('div');
+  m.id = 'calc-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `<div class="panel modal-card" style="max-width:380px" id="calcBox"></div>`;
+  m.addEventListener('click', e => { if (e.target === m) closeCalcModal(); });
+  document.body.appendChild(m);
+  renderCalcContent();
+}
+
+function closeCalcModal() { $('#calc-modal')?.remove(); }
+
+function renderCalcContent() {
+  const box = $('#calcBox');
+  if (!box) return;
+  const keys = ['7','8','9','/','4','5','6','*','1','2','3','-','0','.','(',')','+'];
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 style="font-family:var(--f-display);color:#543211;font-size:1.35rem">🧮 Kalkulator Saku</h3>
+      <button class="gbtn gbtn-red gbtn-round" style="width:38px;height:38px" onclick="closeCalcModal()">×</button>
+    </div>
+    <input class="input-journal tnum" id="calcDisp" value="${esc(calcExpr || '0')}" readonly style="text-align:right;font-size:1.4rem">
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">
+      ${keys.map(k => `<button class="gbtn gbtn-wood gbtn-sm" onclick="calcPress('${k}')">${k === '*' ? '×' : (k === '/' ? '÷' : k)}</button>`).join('')}
+      <button class="gbtn gbtn-red gbtn-sm" onclick="calcClear()">C</button>
+      <button class="gbtn gbtn-wood gbtn-sm" onclick="calcBackspace()">⌫</button>
+      <button class="gbtn gbtn-gold gbtn-sm" onclick="calcEval()">=</button>
+    </div>
+    ${calcHistory.length ? `
+      <div style="border-top:2px solid #dec394;padding-top:8px">
+        <small style="font-weight:700;color:var(--ink-soft)">Riwayat (klik untuk pakai ulang):</small>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px">
+          ${calcHistory.slice(0, 5).map(h => `
+            <button class="gbtn gbtn-blue gbtn-sm" onclick="calcExpr='${h.res}';renderCalcContent()">${h.expr} = ${h.res}</button>
+          `).join('')}
+        </div>
+      </div>` : ''}`;
+}
+
+function calcPress(ch) { if (calcExpr === 'Error') calcExpr = ''; calcExpr += ch; audio.play('click'); renderCalcContent(); }
+function calcBackspace() { if (calcExpr === 'Error') calcExpr = ''; else calcExpr = calcExpr.slice(0, -1); audio.play('click'); renderCalcContent(); }
+function calcClear() { calcExpr = ''; audio.play('click'); renderCalcContent(); }
+function calcEval() {
+  if (!calcExpr) return;
+  try {
+    if (!/^[0-9+\-*/().\s]+$/.test(calcExpr)) throw new Error('bad');
+    const val = Function(`"use strict";return (${calcExpr})`)();
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      const rounded = Math.round(val * 10000) / 10000;
+      calcHistory.unshift({ expr: calcExpr, res: String(rounded) });
+      calcExpr = String(rounded);
+      audio.play('coin');
+    }
+  } catch {
+    calcExpr = 'Error';
+    audio.play('wrong');
+  }
+  renderCalcContent();
+}

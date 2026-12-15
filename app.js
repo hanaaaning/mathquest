@@ -1,0 +1,2719 @@
+// ═══════════════════════════════════════════════════════════════════
+// MathQuest: Ekspedisi Kerajaan Angka
+// Core State, SQLite Sync, Streamlined HUD, Lobby, Labs, Misi, Shop, Guru
+// ═══════════════════════════════════════════════════════════════════
+
+// ── Audio Manager (SFX + Adventure / Quest Backsound) ────────────
+class AudioManager {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.bgmGain = null;
+    this.sfxGain = null;
+    this.noiseBuf = null;
+    this.bgmTimer = null;
+    this.bgmStep = 0;
+    this.theme = 'adventure';
+    this.muted = localStorage.getItem('mq_muted') === 'true';
+    this.unlockBound = false;
+  }
+  init() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.bgmGain = this.ctx.createGain();
+      this.sfxGain = this.ctx.createGain();
+      this.master.gain.value = 0.85;
+      this.bgmGain.gain.value = this.muted ? 0 : 0.16;
+      this.sfxGain.gain.value = this.muted ? 0 : 0.65;
+      this.bgmGain.connect(this.master);
+      this.sfxGain.connect(this.master);
+      this.master.connect(this.ctx.destination);
+
+      // Soft shaker noise buffer for acoustic rhythm
+      const len = Math.floor(this.ctx.sampleRate * 0.06);
+      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const ch = this.noiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.3));
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+  bindGestureUnlock() {
+    if (this.unlockBound) return;
+    this.unlockBound = true;
+    const onGesture = () => {
+      this.unlock();
+      if (this.ctx && this.ctx.state === 'running') {
+        ['pointerdown', 'keydown', 'touchstart'].forEach(ev => window.removeEventListener(ev, onGesture, true));
+      }
+    };
+    ['pointerdown', 'keydown', 'touchstart'].forEach(ev => window.addEventListener(ev, onGesture, { capture: true, passive: true }));
+  }
+  unlock() {
+    this.init();
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().then(() => { if (!this.bgmTimer) this.startBgmLoop(); }).catch(() => {});
+    } else if (this.ctx && !this.bgmTimer) {
+      this.startBgmLoop();
+    }
+  }
+  tryStartBgm(theme) {
+    this.bgmPaused = false;
+    if (theme) this.setBgmTheme(theme);
+    this.bindGestureUnlock();
+    this.init();
+    if (this.ctx && this.ctx.state === 'running' && !this.bgmTimer) this.startBgmLoop();
+  }
+  setBgmTheme(theme) {
+    this.theme = theme === 'quiz' ? 'quiz' : 'adventure';
+  }
+  startBgmLoop() {
+    if (this.bgmTimer) return;
+    // Cheerful Cowboy/Archipelago Adventure Folk Melody (Hz) & Bass
+    const advLead = [
+      523.25, 0, 659.25, 783.99, 880, 0, 783.99, 659.25,
+      587.33, 659.25, 698.46, 0, 659.25, 0, 587.33, 523.25,
+      659.25, 0, 783.99, 1046.5, 880, 0, 783.99, 659.25,
+      587.33, 0, 659.25, 587.33, 523.25, 0, 392.0, 0
+    ];
+    const advBass = [
+      130.81, 0, 196.0, 0, 174.61, 0, 196.0, 0,
+      146.83, 0, 196.0, 0, 130.81, 0, 196.0, 0,
+      174.61, 0, 261.63, 0, 164.81, 0, 220.0, 0,
+      146.83, 0, 196.0, 0, 130.81, 0, 196.0, 0
+    ];
+    const quizLead = [
+      659.25, 659.25, 783.99, 880, 0, 783.99, 659.25, 587.33,
+      523.25, 587.33, 659.25, 783.99, 880, 0, 783.99, 0,
+      880, 880, 987.77, 1046.5, 0, 987.77, 880, 783.99,
+      659.25, 783.99, 659.25, 587.33, 523.25, 0, 392.0, 0
+    ];
+    const quizBass = [
+      220, 0, 220, 261.63, 196, 0, 196, 246.94,
+      174.61, 0, 174.61, 220, 196, 0, 196, 246.94,
+      220, 0, 220, 261.63, 196, 0, 196, 246.94,
+      174.61, 196, 220, 196, 130.81, 0, 196, 0
+    ];
+
+    const playNote = (freq, dur, wave, vol, t) => {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = wave;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(vol, t + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(g);
+      g.connect(this.bgmGain);
+      o.start(t);
+      o.stop(t + dur + 0.03);
+    };
+
+    const playShaker = (vol, t) => {
+      if (!this.noiseBuf) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 5200;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
+      src.connect(hp);
+      hp.connect(g);
+      g.connect(this.bgmGain);
+      src.start(t);
+    };
+
+    this.bgmTimer = setInterval(() => {
+      if (!this.ctx || this.ctx.state !== 'running' || this.muted || this.bgmPaused) return;
+      const t = this.ctx.currentTime + 0.02;
+      const s = this.bgmStep % 32;
+      const isQuiz = this.theme === 'quiz';
+      const lead = isQuiz ? quizLead[s] : advLead[s];
+      const bass = isQuiz ? quizBass[s] : advBass[s];
+      if (lead) playNote(lead, isQuiz ? 0.22 : 0.28, 'triangle', 0.22, t);
+      if (bass) playNote(bass, 0.34, 'sine', 0.28, t);
+      if (s % 2 === 1) playShaker(isQuiz ? 0.14 : 0.09, t);
+      this.bgmStep++;
+    }, 225);
+  }
+  pauseBgm() { this.bgmPaused = true; }
+  resumeBgm() { this.bgmPaused = false; }
+  toggleMute() {
+    this.muted = !this.muted;
+    localStorage.setItem('mq_muted', this.muted);
+    if (this.ctx && this.bgmGain && this.sfxGain) {
+      const now = this.ctx.currentTime;
+      this.bgmGain.gain.setTargetAtTime(this.muted ? 0 : 0.16, now, 0.04);
+      this.sfxGain.gain.setTargetAtTime(this.muted ? 0 : 0.65, now, 0.04);
+    }
+    return this.muted;
+  }
+  play(type) {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const c = this.ctx;
+    const now = c.currentTime;
+    const dest = this.sfxGain || c.destination;
+
+    const tone = (freq, dur, wave = 'sine', vol = 0.12) => {
+      const o = c.createOscillator();
+      const gi = c.createGain();
+      o.type = wave;
+      o.frequency.value = freq;
+      gi.gain.setValueAtTime(vol, now);
+      gi.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      o.connect(gi);
+      gi.connect(dest);
+      o.start(now);
+      o.stop(now + dur + 0.02);
+    };
+
+    if (type === 'click') tone(640, 0.09, 'sine', 0.11);
+    else if (type === 'coin') tone(1240, 0.14, 'sine', 0.12);
+    else if (type === 'hop') {
+      const o = c.createOscillator();
+      const gi = c.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(340, now);
+      o.frequency.exponentialRampToValueAtTime(660, now + 0.09);
+      gi.gain.setValueAtTime(0.11, now);
+      gi.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      o.connect(gi);
+      gi.connect(dest);
+      o.start(now);
+      o.stop(now + 0.13);
+    } else if (type === 'slash' || type === 'clash' || type === 'shield') {
+      const f1 = type === 'shield' ? 280 : 760;
+      const f2 = type === 'shield' ? 140 : 180;
+      const o = c.createOscillator();
+      const gi = c.createGain();
+      o.type = type === 'shield' ? 'triangle' : 'sawtooth';
+      o.frequency.setValueAtTime(f1, now);
+      o.frequency.exponentialRampToValueAtTime(f2, now + 0.18);
+      gi.gain.setValueAtTime(0.14, now);
+      gi.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      o.connect(gi);
+      gi.connect(dest);
+      o.start(now);
+      o.stop(now + 0.24);
+    }
+    else if (type === 'wrong') tone(200, 0.24, 'triangle', 0.15);
+    else if (type === 'correct') {
+      [523, 659, 784].forEach((f, i) => {
+        const o = c.createOscillator();
+        const gi = c.createGain();
+        o.type = 'sine';
+        o.frequency.value = f;
+        gi.gain.setValueAtTime(0.12, now + i * 0.07);
+        gi.gain.exponentialRampToValueAtTime(0.001, now + i * 0.07 + 0.2);
+        o.connect(gi);
+        gi.connect(dest);
+        o.start(now + i * 0.07);
+        o.stop(now + i * 0.07 + 0.22);
+      });
+    } else if (type === 'victory' || type === 'win' || type === 'chest') {
+      [523, 659, 784, 1047].forEach((f, i) => {
+        const o = c.createOscillator();
+        const gi = c.createGain();
+        o.type = 'triangle';
+        o.frequency.value = f;
+        gi.gain.setValueAtTime(0.13, now + i * 0.1);
+        gi.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.3);
+        o.connect(gi);
+        gi.connect(dest);
+        o.start(now + i * 0.1);
+        o.stop(now + i * 0.1 + 0.34);
+      });
+    }
+  }
+}
+
+// ── Game State + Database Sync ────────────────────────────────────
+class ExpeditionState {
+  constructor() {
+    this.dbAvailable = false;
+    this.load();
+  }
+  defaults() {
+    return {
+      name: '',
+      role: 'student',
+      avatar: 'penjelajah',
+      coins: 0,
+      totalCorrect: 0,
+      totalAnswered: 0,
+      labsVisited: [],
+      islandStars: {},
+      inventory: [],
+      equipped: { hat: '', cape: '', pet: '' },
+      badges: [],
+      currentStreak: 0,
+      bestStreak: 0,
+      blitzBest: 0,
+      escapeCleared: [],
+      marketServed: 0,
+      marketBest: 0,
+      customCleared: []
+    };
+  }
+  load() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('mathquest_session_v3'));
+      const def = this.defaults();
+      Object.keys(def).forEach(k => { this[k] = saved && saved[k] !== undefined ? saved[k] : def[k]; });
+    } catch {
+      const def = this.defaults();
+      Object.keys(def).forEach(k => { this[k] = def[k]; });
+    }
+  }
+  applyProgress(prog) {
+    const def = this.defaults();
+    Object.keys(def).forEach(k => {
+      if (prog && prog[k] !== undefined) this[k] = prog[k];
+    });
+    this.saveLocalOnly();
+  }
+  snapshot() {
+    const out = {};
+    Object.keys(this.defaults()).forEach(k => { out[k] = this[k]; });
+    return out;
+  }
+  saveLocalOnly() {
+    const snap = this.snapshot();
+    localStorage.setItem('mathquest_session_v3', JSON.stringify(snap));
+    if (this.name) {
+      try {
+        const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
+        const key = this.name.toLowerCase();
+        if (users[key]) {
+          users[key].progress = snap;
+          users[key].updatedAt = Math.floor(Date.now() / 1000);
+          localStorage.setItem('mq_offline_users', JSON.stringify(users));
+        }
+      } catch {}
+    }
+  }
+  save(activityLabel) {
+    this.saveLocalOnly();
+    if (!this.name) return;
+    const label = activityLabel || pageLabel(currentPage);
+    const rc = typeof worldState !== 'undefined' ? worldState.roomCode : '';
+    mqApi.saveProgress({ name: this.name, progress: this.snapshot(), activity: label, roomCode: rc }).catch(() => {});
+  }
+  addCoins(n) { this.coins += n; this.save(); }
+  markLabVisited(id) {
+    if (!this.labsVisited.includes(id)) {
+      this.labsVisited.push(id);
+      if (this.labsVisited.length >= 4) this.unlockBadge('lab-explorer');
+      this.save('Lab Alat Peraga');
+    }
+  }
+  getStageStars(islId, stage) { return (this.islandStars[islId] || {})[stage] || 0; }
+  setStageStars(islId, stage, stars) {
+    if (!this.islandStars[islId]) this.islandStars[islId] = {};
+    if (stars > (this.islandStars[islId][stage] || 0)) this.islandStars[islId][stage] = stars;
+    this.save(`Misi ${islId}`);
+  }
+  getCompletedStages(islId) {
+    return this.islandStars[islId] ? Object.keys(this.islandStars[islId]).length : 0;
+  }
+  getTotalStars() {
+    return Object.values(this.islandStars).reduce(
+      (sum, obj) => sum + Object.values(obj).reduce((a, b) => a + b, 0), 0
+    );
+  }
+  hasItem(id) { return this.inventory.includes(id); }
+  buyItem(id) {
+    if (!this.inventory.includes(id)) {
+      this.inventory.push(id);
+      const item = shopItems.find(x => x.id === id);
+      if (item && item.slot) {
+        this.equipped = this.equipped || {};
+        this.equipped[item.slot] = id;
+      }
+      if (this.inventory.length >= 3) this.unlockBadge('collector');
+      this.save('Toko Perlengkapan');
+    }
+  }
+  isEquipped(slot, id) { return (this.equipped || {})[slot] === id; }
+  toggleEquip(slot, id) {
+    this.equipped = this.equipped || {};
+    this.equipped[slot] = this.equipped[slot] === id ? '' : id;
+    this.save('Kustomisasi Karakter');
+  }
+  getPetIcon() {
+    const pid = (this.equipped || {}).pet;
+    if (!pid) return '';
+    return (shopItems.find(x => x.id === pid) || {}).icon || '';
+  }
+  hasBadge(id) { return this.badges.includes(id); }
+  unlockBadge(id) {
+    if (!this.badges.includes(id)) { this.badges.push(id); this.save(); }
+  }
+  markEscapeCleared(caseId) {
+    this.escapeCleared = Array.isArray(this.escapeCleared) ? this.escapeCleared : [];
+    if (!this.escapeCleared.includes(caseId)) this.escapeCleared.push(caseId);
+    this.unlockBadge('detective-vault');
+    this.save('Escape Room Detektif');
+  }
+  recordMarketShift(served, profit) {
+    this.marketServed = (this.marketServed || 0) + served;
+    if (profit > (this.marketBest || 0)) this.marketBest = profit;
+    if (served >= 5) this.unlockBadge('master-merchant');
+    this.save('Simulasi Pasar Pulau');
+  }
+  markCustomCleared(code) {
+    this.customCleared = Array.isArray(this.customCleared) ? this.customCleared : [];
+    const isNew = !this.customCleared.includes(code);
+    if (isNew) this.customCleared.push(code);
+    this.save('Pembuat Tantangan');
+    return isNew;
+  }
+  get rank() {
+    const ranks = GAME_DATA.ranks || [];
+    let cur = ranks[0];
+    for (const r of ranks) if (this.totalCorrect >= r.minCorrect) cur = r;
+    return cur;
+  }
+  get avatarIcon() {
+    if (this.role === 'teacher') return '👑';
+    return (GAME_DATA.avatars.find(a => a.id === this.avatar) || GAME_DATA.avatars[0]).icon;
+  }
+  clearSession() {
+    const def = this.defaults();
+    Object.keys(def).forEach(k => { this[k] = def[k]; });
+    localStorage.removeItem('mathquest_session_v3');
+  }
+}
+
+// ── Globals & Helpers ─────────────────────────────────────────────
+const $ = sel => document.querySelector(sel);
+const app = () => $('#app');
+const rand = arr => arr[Math.floor(Math.random() * arr.length)];
+const shuffle = a => {
+  const b = [...a];
+  for (let i = b.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [b[i], b[j]] = [b[j], b[i]];
+  }
+  return b;
+};
+const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fracHtml = (n, d) => `<span class="frac"><b>${esc(n)}</b><i>${esc(d)}</i></span>`;
+const formatMathHTML = s => esc(s).replace(/\b(\d+)\/(\d+)\b/g, (_, a, b) => fracHtml(a, b));
+
+const LABELS = ['A', 'B', 'C', 'D'];
+const { islands, curatedQuestions, expeditionTips, shopItems, badges: badgeDefs, avatars } = GAME_DATA;
+
+const audio = new AudioManager();
+const state = new ExpeditionState();
+
+let currentPage = 'login';
+let pageParams = {};
+let selectedIslandId = islands[0].id;
+let activeLabId = islands[0].id;
+let hubRegion = 1;
+
+// Auth form UI state
+const authUI = { mode: 'login', role: 'student', name: '', pin: '', teacherCode: '', error: '' };
+
+const labState = {
+  numA: -3, numOp: '+', numB: 7,
+  mulA: -4, mulOp: 'mul', mulB: 3,
+  fracNumA: 1, fracDenA: 2, fracNumB: 2, fracDenB: 4,
+  vennOp: 'inter',
+  vennMap: { 1: 'A', 2: 'A', 3: 'AB', 4: 'AB', 5: 'B', 6: 'B', 7: 'S', 8: 'S', 9: 'A', 10: 'B' },
+  algA: 2, algB: 4, algX: 3, scaleX: 2, scaleTarget: 7, scaleOffset: 3,
+  algDistK: 3, algDistM: 2,
+  plsvA: 2, plsvB: 3, plsvC: 1, plsvD: 7, plsvX: 4, ptlsvSign: -2,
+  pythA: 3, pythB: 4, pythSideA: 5, pythSideB: 6, pythSideC: 9,
+  statRaw: [10, 6, 12, 6, 9],
+  statFreq: [2, 3, 4, 2, 1],
+  pelEvent: 'genap', pelTrialN: 60, pelRolls: 0, pelHits: 0, pelCounts: [0, 0, 0, 0, 0, 0],
+  ariMapCm: 4, ariScale: 5, ariBuy: 80, ariSell: 100, ariDisc: 0,
+  ariPropMode: 'senilai', ariQty: 4, ariWorkers: 5,
+  interactions: {
+    'bilangan-bulat': 0, pecahan: 0, himpunan: 0, aljabar: 0,
+    'persamaan-linear': 0, pythagoras: 0, statistika: 0, peluang: 0, aritmetika: 0
+  },
+  concluded: {
+    'bilangan-bulat': false, pecahan: false, himpunan: false, aljabar: false,
+    'persamaan-linear': false, pythagoras: false, statistika: false, peluang: false, aritmetika: false
+  }
+};
+
+let playState = {};
+let blitzTimer = null;
+let teacherStudentsCache = [];
+
+function pageLabel(page) {
+  const map = {
+    lobby: 'Lobby Utama',
+    hub: 'Peta Pulau',
+    lab: 'Lab Alat Peraga',
+    play: 'Misi / Tantangan',
+    results: 'Hasil Misi',
+    snakes: 'Ular Tangga',
+    duel: 'Arena Duel',
+    town: 'Open World Kuis',
+    shop: 'Toko & Kostum',
+    rapor: 'Rapor',
+    leaderboard: 'Papan Peringkat',
+    teacher: 'Ruang Guru',
+    escape: 'Escape Room Detektif',
+    market: 'Simulasi Pasar Pulau',
+    builder: 'Pembuat Tantangan'
+  };
+  return map[page] || 'Lobby Utama';
+}
+
+function explorerImg(cls = 'portrait-card') {
+  return `<img class="${cls}" src="assets/explorer-hero.jpg" alt="Penjelajah Ekspedisi">`;
+}
+function guardianImg(islandId, cls = 'portrait-medallion') {
+  const isl = islands.find(x => x.id === islandId) || islands[0];
+  return `<img class="${cls}" src="${isl.portrait}" alt="${isl.guardianName}">`;
+}
+
+// ── FX & Navigation ───────────────────────────────────────────────
+function createParticles() {
+  const c = $('#particles');
+  if (!c || c.childElementCount > 0) return;
+  for (let i = 0; i < 14; i++) {
+    const s = document.createElement('div');
+    s.className = 'sea-spark';
+    const sz = 4 + Math.random() * 5;
+    s.style.width = `${sz}px`;
+    s.style.height = `${sz}px`;
+    s.style.left = `${Math.random() * 100}%`;
+    s.style.top = `${52 + Math.random() * 44}%`;
+    s.style.animationDuration = `${4 + Math.random() * 4}s`;
+    s.style.animationDelay = `${Math.random() * 4}s`;
+    c.appendChild(s);
+  }
+}
+
+function createConfetti(count = 28) {
+  const fx = $('#fx-layer') || document.body;
+  const cols = ['#ffca3a', '#0d9488', '#e14d43', '#16a34a', '#3b82f6'];
+  for (let i = 0; i < count; i++) {
+    const el = document.createElement('div');
+    el.className = 'confetti-piece';
+    el.style.left = `${Math.random() * 100}%`;
+    el.style.background = cols[Math.floor(Math.random() * cols.length)];
+    el.style.width = `${7 + Math.random() * 6}px`;
+    el.style.height = `${8 + Math.random() * 8}px`;
+    el.style.borderRadius = Math.random() > 0.5 ? '50%' : '2px';
+    el.style.animationDuration = `${1.4 + Math.random() * 1.6}s`;
+    fx.appendChild(el);
+    setTimeout(() => el.remove(), 3200);
+  }
+}
+
+function clearTimers() {
+  if (blitzTimer) { clearInterval(blitzTimer); blitzTimer = null; }
+  if (typeof stopWorldSync === 'function') stopWorldSync();
+  if (typeof stopDuelPolling === 'function') stopDuelPolling();
+  if (typeof stopSnakesTimers === 'function') stopSnakesTimers();
+  if (typeof stopEscapeTimers === 'function') stopEscapeTimers();
+  if (typeof stopMarketTimers === 'function') stopMarketTimers();
+}
+
+function navigate(page, params = {}) {
+  clearTimers();
+  document.activeElement?.blur?.();
+  currentPage = page;
+  pageParams = params;
+  document.body.dataset.page = page;
+  document.body.dataset.scene = page === 'lab' ? 'lab' : (['play', 'duel', 'escape'].includes(page) ? 'arena' : 'ocean');
+  audio.setBgmTheme(['play', 'duel', 'snakes', 'market'].includes(page) ? 'quiz' : 'adventure');
+  if (params.islandId) {
+    selectedIslandId = params.islandId;
+    activeLabId = params.islandId;
+  }
+  if (state.name && page !== 'login') {
+    state.save(pageLabel(page));
+  }
+  const host = app();
+  if (host) {
+    host.classList.remove('page-enter');
+    void host.offsetWidth;
+    host.classList.add('page-enter');
+  }
+  render();
+  if (page === 'builder' && typeof refreshClassBank === 'function' && !builderLoading) {
+    refreshClassBank().then(() => {
+      if (currentPage === 'builder' && !builderPlaySession) renderQuizBuilder();
+    });
+  }
+  window.scrollTo(0, 0);
+}
+
+function toggleSound() {
+  audio.toggleMute();
+  audio.play('click');
+  render();
+}
+
+function openHelpModal() {
+  audio.play('click');
+  if ($('#help-modal')) return;
+  const m = document.createElement('div');
+  m.id = 'help-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `
+    <div class="panel modal-card" role="dialog" aria-modal="true">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h2 style="font-family:var(--f-display);color:#543211;font-size:1.5rem">Panduan MathQuest</h2>
+        <button class="gbtn gbtn-red gbtn-round" onclick="closeHelpModal()">×</button>
+      </div>
+      <ol style="padding-left:20px;display:grid;gap:7px;font-size:0.93rem">
+        <li><strong>Animasi Kartun Pembuka Koboi:</strong> Diputar otomatis setiap kali web dimuat ulang dan dapat dilewati kapan saja dengan tombol <em>Lewati</em>.</li>
+        <li><strong>Simpan Progres Database:</strong> Akun siswa &amp; progres belajar tersimpan otomatis di Firebase Firestore / database server. Gunakan tombol <strong>🚪 Keluar</strong> untuk berganti akun.</li>
+        <li><strong>Open World &amp; Kuis Materi Akhir:</strong> Ruang tunggu interaktif bergaya game! Gerakkan karaktermu bebas sambil menunggu seluruh kelas masuk sebelum Guru memulai Kuis Materi Akhir secara serentak.</li>
+        <li><strong>Mode Belajar &amp; Bermain Lengkap:</strong> Peta Misi Pulau, 9 Lab Alat Peraga, Ular Tangga Matematika, Arena Duel <em>Shadow Fight</em>, Detektif Escape Room, Simulasi Pasar Pulau, &amp; Pembuat Kuis Kustom.</li>
+      </ol>
+      <button class="gbtn gbtn-gold gbtn-full" onclick="closeHelpModal()">Siap Berpetualang!</button>
+    </div>`;
+  m.addEventListener('click', e => { if (e.target === m) closeHelpModal(); });
+  document.body.appendChild(m);
+}
+function closeHelpModal() { $('#help-modal')?.remove(); }
+
+function openCreditModal() {
+  audio.play('click');
+  if ($('#credit-modal')) return;
+  const m = document.createElement('div');
+  m.id = 'credit-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `
+    <div class="panel modal-card" role="dialog" aria-modal="true" style="max-width:440px;text-align:center">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h2 style="font-family:var(--f-display);color:#543211;font-size:1.5rem">ℹ️ Kredit Pembuat</h2>
+        <button class="gbtn gbtn-red gbtn-round" onclick="closeCreditModal()">×</button>
+      </div>
+      <div style="padding:14px;border-radius:12px;background:#fffdf7;border:2.5px solid #c9a66b;display:grid;gap:8px;justify-items:center">
+        ${explorerImg('portrait-medallion')}
+        <div style="font-family:var(--f-display);font-size:1.35rem;color:#543211">Mayzam Idzhar Hanafi</div>
+        <div style="display:grid;gap:5px;font-size:0.93rem;color:var(--ink-soft)">
+          <div>📧 Email: <a href="mailto:myidzharnotes@gmail.com" style="color:#0f5f7d;font-weight:700">myidzharnotes@gmail.com</a></div>
+          <div>📷 Instagram: <a href="https://instagram.com/myhanafie" target="_blank" rel="noopener noreferrer" style="color:#0f5f7d;font-weight:700">@myhanafie</a></div>
+          <div style="font-weight:700;color:#94622b;margin-top:2px">© 2026 Mayzam Idzhar Hanafi</div>
+        </div>
+      </div>
+      <button class="gbtn gbtn-gold gbtn-full" onclick="closeCreditModal()">Tutup</button>
+    </div>`;
+  m.addEventListener('click', e => { if (e.target === m) closeCreditModal(); });
+  document.body.appendChild(m);
+}
+function closeCreditModal() { $('#credit-modal')?.remove(); }
+
+// Streamlined Navigation Bar: No duplicate 8-button row!
+function navBar() {
+  const isLobby = currentPage === 'lobby';
+  return `
+    <header class="nav-shell">
+      <div class="nav-left">
+        ${!isLobby ? `<button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('lobby')">← Lobby</button>` : ''}
+        <span class="hud-plate">${state.avatarIcon} ${esc(state.name)} ${state.role === 'teacher' ? '· Guru' : `· ⭐ ${state.getTotalStars()}`}</span>
+        ${state.role === 'teacher' && currentPage !== 'teacher'
+          ? `<button class="gbtn gbtn-red gbtn-sm" onclick="audio.play('click');openTeacherDashboard()">👑 Ruang Guru</button>` : ''}
+      </div>
+
+      <div class="nav-right">
+        <span class="hud-plate tnum">🪙 ${state.coins}</span>
+        <button class="gbtn gbtn-round" onclick="openHelpModal()" title="Panduan">?</button>
+        <button class="gbtn gbtn-round" onclick="toggleSound()" title="Suara (M)">${audio.muted ? '🔇' : '🔊'}</button>
+        <button class="gbtn gbtn-red gbtn-sm" onclick="doLogout()" title="Keluar dari akun">🚪 Keluar</button>
+      </div>
+    </header>`;
+}
+
+// ── Router ────────────────────────────────────────────────────────
+function render() {
+  switch (currentPage) {
+    case 'login': renderLogin(); break;
+    case 'lobby': renderLobby(); break;
+    case 'hub': renderHub(); break;
+    case 'lab': renderLab(); break;
+    case 'play': renderPlay(); break;
+    case 'results': renderResults(); break;
+    case 'snakes': renderSnakesLadders(); break;
+    case 'duel': renderDuel(); break;
+    case 'town': renderTown(); break;
+    case 'shop': renderShop(); break;
+    case 'rapor': renderRapor(); break;
+    case 'leaderboard': renderLeaderboard(); break;
+    case 'teacher': renderTeacherDashboard(); break;
+    case 'escape': renderEscapeRoom(); break;
+    case 'market': renderMarketSim(); break;
+    case 'builder': renderQuizBuilder(); break;
+    default: renderLogin();
+  }
+}
+
+// ── PAGE: Login & Register (Siswa Utama + Guru di Pojok Atas) ────
+const teacherAuthUI = { mode: 'login', name: '', pin: '', teacherCode: '', error: '' };
+
+function renderLogin() {
+  const tip = rand(expeditionTips);
+  const isReg = authUI.mode === 'register';
+
+  app().innerHTML = `
+    <div class="wrap">
+      <div class="login-stage">
+        <div class="login-top-bar">
+          <button class="gbtn gbtn-red gbtn-sm" id="teacherPortalBtn" onclick="openTeacherAuthModal()">👑 Akun Guru</button>
+          <button class="gbtn gbtn-round" id="creditInfoBtn" onclick="openCreditModal()" title="Info Pembuat" aria-label="Info Pembuat">i</button>
+          <button class="gbtn gbtn-round" onclick="openHelpModal()" title="Panduan">?</button>
+          <button class="gbtn gbtn-round" onclick="toggleSound()" title="Suara & Musik">${audio.muted ? '🔇' : '🔊'}</button>
+        </div>
+
+        <div style="text-align:center">
+          <h1 class="gh" style="font-size:clamp(2.1rem,5.4vw,3.4rem)">MathQuest: Kerajaan Angka</h1>
+          <p style="color:#eef9fc;font-weight:600;font-size:0.98rem;text-shadow:0 2px 4px rgba(0,0,0,0.4)">
+            Petualangan Matematika · 9 Lab Interaktif · Ular Tangga · Arena Duel · Open World Kuis
+          </p>
+        </div>
+
+        <div class="login-grid">
+          <div class="explorer-showcase">
+            ${explorerImg('portrait-card')}
+          </div>
+
+          <form class="panel" style="display:grid;gap:10px" onsubmit="event.preventDefault();submitAuth()">
+            <div class="auth-tabs">
+              <button type="button" class="gbtn gbtn-sm ${!isReg ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setAuthField('mode','login')">🎒 Masuk Siswa</button>
+              <button type="button" class="gbtn gbtn-sm ${isReg ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setAuthField('mode','register')">✨ Daftar Siswa</button>
+            </div>
+
+            <div>
+              <label for="name-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#5f4e3c">Nama Siswa</label>
+              <input class="input-journal" id="name-input" type="text" maxlength="20"
+                placeholder="Contoh: Dimas / Aulia" value="${esc(authUI.name)}" autocomplete="username"
+                oninput="authUI.name=this.value">
+            </div>
+
+            <div>
+              <label for="pin-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#5f4e3c">PIN / Password (min. 4 karakter)</label>
+              <input class="input-journal" id="pin-input" type="password" maxlength="24"
+                placeholder="Minimal 4 karakter" value="${esc(authUI.pin)}" autocomplete="current-password"
+                oninput="authUI.pin=this.value">
+            </div>
+
+            ${isReg ? `
+              <div>
+                <span style="display:block;font-weight:700;font-size:0.85rem;margin-bottom:4px;color:#5f4e3c">Pilih Peran</span>
+                <div class="avatar-picker">
+                  ${avatars.map(a => `
+                    <button type="button" class="avatar-opt ${state.avatar === a.id ? 'selected' : ''}" onclick="pickAvatar('${a.id}')">
+                      <span>${a.icon}</span>${a.label}
+                    </button>`).join('')}
+                </div>
+              </div>` : ''}
+
+            <div class="auth-err">${esc(authUI.error)}</div>
+
+            <button class="gbtn gbtn-gold gbtn-lg gbtn-full" type="submit">
+              ${isReg ? '🧭 Daftar & Mulai!' : '⛵ Masuk Sekarang'}
+            </button>
+          </form>
+        </div>
+
+        <div class="panel tight" style="max-width:640px;width:100%;text-align:center;font-size:0.88rem;color:#5f4e3c;display:grid;gap:4px">
+          <div>💡 ${tip}</div>
+          <small style="color:${mqApi.isFirebaseReady() ? '#15803d' : '#94622b'};font-weight:700">
+            ${mqApi.isFirebaseReady() ? '🔥 Tersambung ke Database Firebase Cloud (Siap Online)' : '💾 Mode Lokal / Server Python (Tempel config di firebase-config.js untuk Firebase Online)'}
+          </small>
+        </div>
+      </div>
+    </div>`;
+}
+
+function setAuthField(field, val) {
+  authUI[field] = val;
+  authUI.error = '';
+  audio.play('click');
+  renderLogin();
+}
+
+function pickAvatar(id) {
+  state.avatar = id;
+  audio.play('click');
+  renderLogin();
+}
+
+function openTeacherAuthModal() {
+  audio.play('click');
+  teacherAuthUI.error = '';
+  if ($('#teacher-auth-modal')) return renderTeacherAuthModal();
+  const m = document.createElement('div');
+  m.id = 'teacher-auth-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `<div class="panel modal-card" style="max-width:440px" id="teacherAuthBox"></div>`;
+  m.addEventListener('click', e => { if (e.target === m) closeTeacherAuthModal(); });
+  document.body.appendChild(m);
+  renderTeacherAuthModal();
+}
+
+function closeTeacherAuthModal() {
+  $('#teacher-auth-modal')?.remove();
+}
+
+function setTeacherAuthField(field, val) {
+  teacherAuthUI[field] = val;
+  teacherAuthUI.error = '';
+  audio.play('click');
+  renderTeacherAuthModal();
+}
+
+function renderTeacherAuthModal() {
+  const box = $('#teacherAuthBox');
+  if (!box) return;
+  const isReg = teacherAuthUI.mode === 'register';
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h2 style="font-family:var(--f-display);color:#b91c1c;font-size:1.48rem">👑 Portal Akun Guru</h2>
+      <button class="gbtn gbtn-red gbtn-round" style="width:38px;height:38px" onclick="closeTeacherAuthModal()">×</button>
+    </div>
+    <div class="auth-tabs">
+      <button type="button" class="gbtn gbtn-sm ${!isReg ? 'gbtn-red' : 'gbtn-wood'}" onclick="setTeacherAuthField('mode','login')">Masuk Guru</button>
+      <button type="button" class="gbtn gbtn-sm ${isReg ? 'gbtn-red' : 'gbtn-wood'}" onclick="setTeacherAuthField('mode','register')">Daftar Guru</button>
+    </div>
+    <form style="display:grid;gap:9px" onsubmit="event.preventDefault();submitTeacherAuth()">
+      <div>
+        <label for="tname-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#5f4e3c">Nama Guru</label>
+        <input class="input-journal" id="tname-input" type="text" maxlength="20"
+          placeholder="Contoh: Ibu Sari / Pak Budi" value="${esc(teacherAuthUI.name)}"
+          oninput="teacherAuthUI.name=this.value">
+      </div>
+      <div>
+        <label for="tpin-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#5f4e3c">PIN / Password (min. 4 karakter)</label>
+        <input class="input-journal" id="tpin-input" type="password" maxlength="24"
+          placeholder="Minimal 4 karakter" value="${esc(teacherAuthUI.pin)}"
+          oninput="teacherAuthUI.pin=this.value">
+      </div>
+      <div>
+        <label for="tcode-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#b91c1c">Kode Akses Guru (Default: GURU123)</label>
+        <input class="input-journal" id="tcode-input" type="text" maxlength="20"
+          placeholder="Masukkan GURU123" value="${esc(teacherAuthUI.teacherCode)}"
+          oninput="teacherAuthUI.teacherCode=this.value">
+      </div>
+      <div class="auth-err">${esc(teacherAuthUI.error)}</div>
+      <button class="gbtn gbtn-red gbtn-lg gbtn-full" type="submit">
+        ${isReg ? '👑 Daftar & Masuk Ruang Guru' : '👑 Masuk Ruang Guru'}
+      </button>
+    </form>`;
+}
+
+async function performAuth(role, mode, name, pin, teacherCode, onErr) {
+  if (name.length < 2) return onErr('Nama minimal 2 karakter.');
+  if (pin.length < 4) return onErr('PIN / Password minimal 4 karakter.');
+  audio.play('click');
+
+  try {
+    const data = await mqApi.auth({ mode, name, pin, role, teacherCode, avatar: state.avatar });
+    if (!data || !data.ok) return onErr((data && data.error) || 'Gagal masuk. Periksa data kembali.');
+    state.applyProgress(data.user.progress);
+    state.name = data.user.name;
+    state.role = data.user.role;
+    state.avatar = data.user.avatar || state.avatar;
+    state.saveLocalOnly();
+  } catch {
+    if (role === 'teacher' && !['GURU123', 'GURU2026'].includes(teacherCode.toUpperCase())) {
+      return onErr('Kode Guru salah. Gunakan kode: GURU123');
+    }
+    const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
+    const key = name.toLowerCase();
+    if (mode === 'register') {
+      if (users[key]) return onErr('Nama sudah terdaftar di browser ini. Pilih tab Masuk.');
+      const fresh = state.defaults();
+      fresh.name = name;
+      fresh.role = role;
+      fresh.avatar = state.avatar;
+      users[key] = { pin, progress: fresh, updatedAt: Math.floor(Date.now() / 1000) };
+      localStorage.setItem('mq_offline_users', JSON.stringify(users));
+      state.applyProgress(fresh);
+    } else {
+      const rec = users[key];
+      if (!rec) return onErr('Akun belum terdaftar. Pilih "Daftar" dulu.');
+      if (rec.pin !== pin) return onErr('PIN / Password salah.');
+      state.applyProgress(rec.progress);
+      state.role = role === 'teacher' ? 'teacher' : (rec.progress.role || 'student');
+      state.saveLocalOnly();
+    }
+  }
+  return true;
+}
+
+async function submitAuth() {
+  const name = (authUI.name || $('#name-input')?.value || '').trim();
+  const pin = (authUI.pin || $('#pin-input')?.value || '').trim();
+  authUI.name = name;
+  authUI.pin = pin;
+  const ok = await performAuth('student', authUI.mode, name, pin, '', msg => {
+    authUI.error = msg;
+    renderLogin();
+    return false;
+  });
+  if (!ok) return;
+  authUI.error = '';
+  authUI.pin = '';
+  if (new Date().getHours() >= 21) state.unlockBadge('night-navigator');
+  navigate('lobby');
+}
+
+async function submitTeacherAuth() {
+  const name = (teacherAuthUI.name || $('#tname-input')?.value || '').trim();
+  const pin = (teacherAuthUI.pin || $('#tpin-input')?.value || '').trim();
+  const teacherCode = (teacherAuthUI.teacherCode || $('#tcode-input')?.value || '').trim();
+  teacherAuthUI.name = name;
+  teacherAuthUI.pin = pin;
+  teacherAuthUI.teacherCode = teacherCode;
+  const ok = await performAuth('teacher', teacherAuthUI.mode, name, pin, teacherCode, msg => {
+    teacherAuthUI.error = msg;
+    renderTeacherAuthModal();
+    return false;
+  });
+  if (!ok) return;
+  teacherAuthUI.error = '';
+  teacherAuthUI.pin = '';
+  closeTeacherAuthModal();
+  navigate('lobby');
+}
+
+function doLogout() {
+  const rc = typeof worldState !== 'undefined' ? worldState.roomCode : '';
+  if (state.name && rc) {
+    mqApi.worldLeave({ name: state.name, roomCode: rc }).catch(() => {});
+  }
+  if (typeof broadcastWorldLeave === 'function') broadcastWorldLeave();
+  if (typeof worldState !== 'undefined') worldState.roomCode = '';
+  state.clearSession();
+  authUI.mode = 'login';
+  authUI.error = '';
+  audio.play('click');
+  navigate('login');
+}
+
+// ── PAGE: Main Lobby (Clean, No Duplicate Top Buttons!) ───────────
+function renderLobby() {
+  const cards = [
+    {
+      title: 'Peta Misi Pulau',
+      desc: 'Jelajahi 9 pulau di 2 wilayah samudra, kalahkan penjaga, dan raih bintang + koin!',
+      img: 'assets/map-archipelago.jpg',
+      btn: '🗺️ Buka Peta',
+      cls: 'gbtn-gold',
+      action: "navigate('hub')"
+    },
+    {
+      title: 'Lab Alat Peraga',
+      desc: '9 Alat Peraga: Garis Bilangan, Pecahan, Venn, Aljabar, Neraca PLSV, Pythagoras, Grafik, Dadu & Skala.',
+      img: 'assets/bg-lab.jpg',
+      btn: '🔬 Masuk Lab',
+      cls: '',
+      action: "navigate('lab')"
+    },
+    {
+      title: 'Ular Tangga',
+      desc: 'Permainan papan 30 petak lawan Bot! Jawab soal di tangga & ular.',
+      img: 'assets/guardian-pecahan.jpg',
+      btn: '🎲 Main Papan',
+      cls: 'gbtn-green',
+      action: "navigate('snakes')"
+    },
+    {
+      title: 'Arena Duel',
+      desc: 'Tantang Bot Guru atau Duel Cepat 1v1 teman sekelas dalam 1 Room!',
+      img: 'assets/bg-arena.jpg',
+      btn: '⚔️ Masuk Arena',
+      cls: 'gbtn-red',
+      action: "navigate('duel')"
+    },
+    {
+      title: 'Open World & Kuis Akhir',
+      desc: 'Ruang tunggu kelas interaktif (karakter bisa jalan) sebelum Guru memulai Kuis Materi Akhir!',
+      img: 'assets/openworld-plaza.jpg',
+      btn: '🌍 Masuk Ruang Tunggu',
+      cls: 'gbtn-gold',
+      action: "navigate('town')"
+    },
+    {
+      title: 'Toko, Kostum & Pet',
+      desc: 'Beli topi, jubah, pet pendamping (tampil di Plaza & Duel!) serta cek Rapor.',
+      img: 'assets/guardian-aljabar.jpg',
+      btn: '🎒 Toko & 📓 Rapor',
+      cls: 'gbtn-wood',
+      action: "navigate('shop')",
+      extraBtn: true
+    },
+    {
+      title: 'Detektif Escape Room',
+      desc: 'Pecahkan 4 teka-teki misteri cerita untuk membuka kombinasi brankas rahasia!',
+      img: 'assets/mode-escape.jpg',
+      btn: '🔐 Buka Brankas',
+      cls: 'gbtn-gold',
+      action: "navigate('escape')"
+    },
+    {
+      title: 'Pasar Pedagang Pulau',
+      desc: 'Simulasi kasir pelabuhan: hitung takaran pecahan, diskon persen & kembalian pas!',
+      img: 'assets/mode-market.jpg',
+      btn: '⚖️ Buka Kios',
+      cls: 'gbtn-green',
+      action: "navigate('market')"
+    },
+    {
+      title: 'Pembuat Kuis Kustom',
+      desc: 'Buat tantangan kodemu sendiri, mainkan kuis teman, & kelola Bank Soal Guru!',
+      img: 'assets/mode-builder.jpg',
+      btn: '📝 Buat & Main',
+      cls: '',
+      action: "openBuilderPage()"
+    }
+  ];
+
+  const petIcon = state.getPetIcon();
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+
+      <div class="panel tight lobby-head">
+        <div class="lobby-user">
+          ${explorerImg('portrait-medallion')}
+          <div>
+            <h1 style="font-family:var(--f-display);font-size:clamp(1.45rem,3.4vw,2rem);color:#543211">
+              Selamat Datang, ${esc(state.name)}! ${petIcon ? `<span title="Pet Aktif">${petIcon}</span>` : ''}
+            </h1>
+            <p style="font-size:0.94rem;color:var(--ink-soft)">
+              ${state.role === 'teacher' ? 'Mode Pengajar Aktif · Pantau progres & Open World kelas' : `Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · Bintang: <b>⭐ ${state.getTotalStars()}</b>`}
+            </p>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="gbtn gbtn-gold gbtn-sm" onclick="audio.play('click');navigate('leaderboard')">🏆 Papan Peringkat</button>
+          <button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('rapor')">📓 Rapor & Lencana</button>
+          ${state.role === 'teacher' ? `<button class="gbtn gbtn-red gbtn-sm" onclick="openTeacherDashboard()">👑 Database Siswa</button><button class="gbtn gbtn-green gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>` : ''}
+        </div>
+      </div>
+
+      <div class="lobby-grid">
+        ${cards.map(c => `
+          <div class="panel mode-card">
+            <img class="mode-art" src="${c.img}" alt="${c.title}">
+            <h3>${c.title}</h3>
+            <p>${c.desc}</p>
+            ${c.extraBtn
+              ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+                   <button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('shop')">🎒 Toko</button>
+                   <button class="gbtn gbtn-gold gbtn-sm" onclick="audio.play('click');navigate('rapor')">📓 Rapor</button>
+                 </div>`
+              : `<button class="gbtn ${c.cls} gbtn-full" onclick="audio.play('click');${c.action}">${c.btn}</button>`}
+          </div>`).join('')}
+      </div>
+    </div>`;
+}
+
+// ── PAGE: Teacher Dashboard (Database Rekap Siswa) ────────────────
+async function openTeacherDashboard() {
+  navigate('teacher');
+  try {
+    const data = await mqApi.getStudents();
+    if (data && data.ok) {
+      teacherStudentsCache = data.students || [];
+      if (currentPage === 'teacher') renderTeacherDashboard(true);
+    }
+  } catch {
+    // Fallback from local offline users
+    const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
+    teacherStudentsCache = Object.entries(users)
+      .filter(([, u]) => (u.progress?.role || 'student') === 'student')
+      .map(([k, u]) => ({
+        usernameKey: k,
+        name: u.progress?.name || k,
+        progress: u.progress || {},
+        lastActivity: 'Lokal Browser',
+        online: false
+      }));
+    if (currentPage === 'teacher') renderTeacherDashboard(true);
+  }
+}
+
+function renderTeacherDashboard(loaded = false) {
+  const rows = teacherStudentsCache.map(s => {
+    const p = s.progress || {};
+    const stars = Object.values(p.islandStars || {}).reduce((a, o) => a + Object.values(o || {}).reduce((x, y) => x + y, 0), 0);
+    const ans = Number(p.totalAnswered || 0);
+    const cor = Number(p.totalCorrect || 0);
+    const acc = ans > 0 ? Math.round((cor / ans) * 100) : 0;
+    return `
+      <tr>
+        <td><b>${esc(s.name)}</b></td>
+        <td>${s.online ? '<span style="color:#15803d;font-weight:700">🟢 Online</span>' : '<span style="color:#64748b">⚪ Offline</span>'}</td>
+        <td class="tnum">⭐ ${stars}</td>
+        <td class="tnum">${acc}% (${cor}/${ans})</td>
+        <td class="tnum">🔥 ${p.bestStreak || 0}x</td>
+        <td class="tnum">🪙 ${p.coins || 0}</td>
+        <td>${esc(s.lastActivity || '-')}</td>
+      </tr>`;
+  }).join('');
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="panel" style="display:grid;gap:14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+          <div>
+            <h1 class="gh wood" style="font-size:1.8rem">👑 Ruang Guru — Database Progres Siswa</h1>
+            <p style="font-size:0.9rem;color:var(--ink-soft)">
+              Total siswa terdaftar: <b>${teacherStudentsCache.length}</b> ·
+              Sumber Data: <b style="color:${mqApi.isFirebaseReady() ? '#15803d' : '#94622b'}">${mqApi.isFirebaseReady() ? '🔥 Firebase Firestore' : '💾 Server SQLite / Lokal'}</b>
+            </p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="gbtn gbtn-green gbtn-sm" onclick="openTeacherDashboard()">🔄 Segarkan Data</button>
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="exportStudentsCSV()">📥 Ekspor CSV</button>
+            <button class="gbtn gbtn-sm" onclick="navigate('town')">🌍 Pantau Open World</button>
+            <button class="gbtn gbtn-red gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>
+            <button class="gbtn gbtn-wood gbtn-sm" onclick="openFirebaseSetupModal()">🔥 Atur Firebase</button>
+          </div>
+        </div>
+
+        <div class="teacher-table-wrap">
+          <table class="teacher-table">
+            <thead>
+              <tr>
+                <th>Nama Siswa</th>
+                <th>Status</th>
+                <th>Bintang</th>
+                <th>Akurasi</th>
+                <th>Streak</th>
+                <th>Koin</th>
+                <th>Aktivitas Terakhir</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows || `<tr><td colspan="7" style="text-align:center;color:var(--ink-soft);padding:18px">${loaded ? 'Belum ada siswa yang mendaftar.' : 'Memuat database siswa…'}</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+}
+
+function exportStudentsCSV() {
+  const header = ['Nama,Status,Bintang,Akurasi%,Benar,Dijawab,StreakTerbaik,Koin,Aktivitas'];
+  const lines = teacherStudentsCache.map(s => {
+    const p = s.progress || {};
+    const stars = Object.values(p.islandStars || {}).reduce((a, o) => a + Object.values(o || {}).reduce((x, y) => x + y, 0), 0);
+    const ans = Number(p.totalAnswered || 0);
+    const cor = Number(p.totalCorrect || 0);
+    const acc = ans > 0 ? Math.round((cor / ans) * 100) : 0;
+    return `"${String(s.name).replace(/"/g, '""')}",${s.online ? 'Online' : 'Offline'},${stars},${acc},${cor},${ans},${p.bestStreak || 0},${p.coins || 0},"${String(s.lastActivity || '').replace(/"/g, '""')}"`;
+  });
+  const blob = new Blob([header.concat(lines).join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'rekap_siswa_mathquest.csv';
+  a.click();
+  audio.play('coin');
+}
+
+function openFirebaseSetupModal() {
+  audio.play('click');
+  if ($('#fb-modal')) return;
+  const saved = localStorage.getItem('mq_firebase_cfg') || '';
+  const m = document.createElement('div');
+  m.id = 'fb-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `
+    <div class="panel modal-card" role="dialog" aria-modal="true" style="max-width:560px">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h2 style="font-family:var(--f-display);color:#b91c1c;font-size:1.45rem">🔥 Pengaturan Firebase Cloud</h2>
+        <button class="gbtn gbtn-red gbtn-round" style="width:38px;height:38px" onclick="$('#fb-modal')?.remove()">×</button>
+      </div>
+      <div class="explain-box ${mqApi.isFirebaseReady() ? '' : 'wrong'}" style="font-size:0.88rem">
+        Status: <b>${mqApi.isFirebaseReady() ? '🔥 Tersambung ke Firebase Firestore!' : '💾 Belum tersambung (memakai server.py SQLite lokal)'}</b>
+      </div>
+      <ol style="padding-left:20px;display:grid;gap:4px;font-size:0.86rem;color:var(--ink-soft)">
+        <li>Buka <b>console.firebase.google.com</b> → buat project gratis.</li>
+        <li>Pilih <b>Build → Firestore Database → Create database → Start in test mode</b>.</li>
+        <li>Masuk <b>Project Settings → Your apps → Web (&lt;/&gt;)</b>, salin isi <code>firebaseConfig</code>.</li>
+        <li>Agar berlaku untuk semua siswa di <b>Netlify</b>, tempel isi config ke file <code>firebase-config.js</code> sebelum upload ke GitHub!</li>
+      </ol>
+      <textarea id="fbCfgInput" class="input-journal" rows="4" style="text-align:left;font-size:0.84rem"
+        placeholder='Tempel isi firebaseConfig di sini (contoh: apiKey: "...", projectId: "...") untuk uji langsung…'>${esc(saved)}</textarea>
+      <div id="fbCfgErr" style="color:#b91c1c;font-weight:700;font-size:0.84rem"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="gbtn gbtn-green" style="flex:1" onclick="saveFirebaseSetup()">💾 Sambungkan Sekarang</button>
+        <button class="gbtn gbtn-wood gbtn-sm" onclick="clearFirebaseSetup()">🔄 Pakai Server Lokal</button>
+      </div>
+    </div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+}
+
+function saveFirebaseSetup() {
+  const raw = ($('#fbCfgInput')?.value || '').trim();
+  const keys = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'];
+  const cfg = {};
+  try {
+    Object.assign(cfg, JSON.parse(raw));
+  } catch {
+    keys.forEach(k => {
+      const m = raw.match(new RegExp(`["']?${k}["']?\\s*:\\s*["']([^"']+)["']`));
+      if (m) cfg[k] = m[1].trim();
+    });
+  }
+  if (!cfg.apiKey || !cfg.projectId) {
+    if ($('#fbCfgErr')) $('#fbCfgErr').textContent = 'Pastikan apiKey dan projectId ada di dalam teks config.';
+    return;
+  }
+  localStorage.setItem('mq_firebase_cfg', JSON.stringify(cfg));
+  const ok = mqApi.reinitFirebase();
+  if (!ok) {
+    if ($('#fbCfgErr')) $('#fbCfgErr').textContent = mqApi.getFirebaseError() || 'Gagal menyambung Firebase.';
+    return;
+  }
+  audio.play('victory');
+  $('#fb-modal')?.remove();
+  openTeacherDashboard();
+}
+
+function clearFirebaseSetup() {
+  localStorage.removeItem('mq_firebase_cfg');
+  $('#fb-modal')?.remove();
+  location.reload();
+}
+
+// ── PAGE: Archipelago Hub ─────────────────────────────────────────
+function renderHub() {
+  let isl = islands.find(x => x.id === selectedIslandId) || islands[0];
+  const reg = hubRegion === 2 ? 2 : 1;
+  const regionIslands = islands.filter(p => (p.region || 1) === reg);
+  if ((isl.region || 1) !== reg && regionIslands.length) {
+    isl = regionIslands[0];
+    selectedIslandId = isl.id;
+    activeLabId = isl.id;
+  }
+  const doneStages = state.getCompletedStages(isl.id);
+  const nextStage = Math.min(5, doneStages + 1);
+
+  const pins = regionIslands.map(p => {
+    const c = state.getCompletedStages(p.id);
+    const active = p.id === isl.id;
+    return `
+      <button class="island-pin ${active ? 'selected' : ''}"
+        style="left:${p.pos.x}%;top:${p.pos.y}%;--isl-color:${p.color}"
+        onclick="selectIsland('${p.id}')">
+        <div class="island-disc"><img src="${p.portrait}" alt="${p.title}"></div>
+        <span class="island-label">${p.title} (${c}/5)</span>
+      </button>`;
+  }).join('');
+
+  const stagesHtml = [1, 2, 3, 4, 5].map(st => {
+    const stars = state.getStageStars(isl.id, st);
+    const unlocked = st <= doneStages + 1;
+    const cls = stars > 0 ? 'done' : (unlocked ? 'current' : '');
+    return `
+      <button class="stage-btn ${cls}" ${unlocked ? '' : 'disabled'}
+        onclick="startExpedition('${isl.id}', 'mission', ${st})">
+        ${st === 5 ? '👑' : st}
+        <small>${stars > 0 ? '★'.repeat(stars) : (unlocked ? 'Siap' : '🔒')}</small>
+      </button>`;
+  }).join('');
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="region-switcher">
+        <button class="gbtn gbtn-sm region-tab ${reg === 1 ? 'gbtn-gold' : 'gbtn-wood'}" onclick="selectRegion(1)">
+          🌊 Wilayah 1: Kepulauan Dasar (4 Pulau)
+        </button>
+        <button class="gbtn gbtn-sm region-tab ${reg === 2 ? 'gbtn-gold' : 'gbtn-wood'}" onclick="selectRegion(2)">
+          🧭 Wilayah 2: Kepulauan Lanjutan (5 Pulau)
+        </button>
+      </div>
+      <div class="hub-grid">
+        <div class="sea-chart ${reg === 2 ? 'region-2' : ''}" aria-label="Peta Kepulauan Angka">
+          ${pins}
+          <div class="chart-vehicle" title="Kendaraan Ekspedisi">${state.hasItem('balloon-sky') ? '🎈' : '⛵'}</div>
+        </div>
+
+        <aside class="panel basecamp-panel">
+          <div style="display:flex;align-items:center;gap:12px">
+            ${guardianImg(isl.id, 'portrait-medallion')}
+            <div>
+              <small style="font-weight:700;color:${isl.color}">BASECAMP PULAU · WILAYAH ${reg}</small>
+              <h2 style="font-family:var(--f-display);font-size:1.5rem;color:#543211">${isl.islandName}</h2>
+              <div style="font-size:0.86rem;color:var(--ink-soft)">Topik: <b>${isl.title}</b> · ${isl.guardianName}</div>
+            </div>
+          </div>
+
+          <p style="font-size:0.9rem;color:var(--ink-soft)">${isl.description}</p>
+
+          <button class="gbtn gbtn-full" onclick="openIslandLab('${isl.id}')">
+            🔬 Buka Lab Alat Peraga
+          </button>
+
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:0.86rem;font-weight:700;margin-bottom:6px">
+              <span>Misi Ekspedisi Pulau (5 Stage)</span>
+              <span class="tnum">${doneStages}/5 Selesai</span>
+            </div>
+            <div class="stage-strip">${stagesHtml}</div>
+          </div>
+
+          <button class="gbtn gbtn-gold gbtn-full" onclick="startExpedition('${isl.id}', 'mission', ${nextStage})">
+            🧭 Jalankan Misi Stage ${nextStage}
+          </button>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <button class="gbtn gbtn-green gbtn-sm" onclick="startExpedition('${isl.id}', 'practice', 0)">🌿 Latihan</button>
+            <button class="gbtn gbtn-red gbtn-sm" onclick="startExpedition('${isl.id}', 'blitz', 0)">⚡ Blitz 60d</button>
+          </div>
+        </aside>
+      </div>
+    </div>`;
+}
+
+function selectRegion(r) {
+  hubRegion = r === 2 ? 2 : 1;
+  const first = islands.find(x => (x.region || 1) === hubRegion) || islands[0];
+  if (!islands.some(x => x.id === selectedIslandId && (x.region || 1) === hubRegion)) {
+    selectedIslandId = first.id;
+    activeLabId = first.id;
+  }
+  audio.play('click');
+  renderHub();
+}
+function selectIsland(id) {
+  selectedIslandId = id;
+  activeLabId = id;
+  const found = islands.find(x => x.id === id);
+  if (found) hubRegion = found.region || 1;
+  audio.play('click');
+  renderHub();
+}
+function openIslandLab(id) { activeLabId = id; state.markLabVisited(id); audio.play('click'); navigate('lab', { islandId: id }); }
+
+// ── PAGE: Interactive Math Labs ───────────────────────────────────
+function renderLab() {
+  const isl = islands.find(x => x.id === activeLabId) || islands[0];
+  state.markLabVisited(isl.id);
+
+  const tabsHtml = islands.map(m => `
+    <button class="gbtn gbtn-sm ${m.id === isl.id ? 'gbtn-gold' : 'gbtn-wood'}" onclick="switchLab('${m.id}')">
+      ${m.icon} ${m.title}
+    </button>`).join('');
+
+  const labRenderers = {
+    'bilangan-bulat': renderNumberLineLab,
+    pecahan: renderFractionLab,
+    himpunan: renderVennLab,
+    aljabar: renderAlgebraLab,
+    'persamaan-linear': renderPlsvLab,
+    pythagoras: renderPythagorasLab,
+    statistika: renderStatistikaLab,
+    peluang: renderPeluangLab,
+    aritmetika: renderAritmetikaLab
+  };
+  const labWidgetHtml = (labRenderers[isl.id] || renderNumberLineLab)();
+
+  const tries = (labState.interactions && labState.interactions[isl.id]) || 0;
+  const isConcluded = !!(labState.concluded && labState.concluded[isl.id]);
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">${tabsHtml}</div>
+
+      <div class="lab-layout">
+        <section class="panel">
+          <h2 style="font-family:var(--f-display);font-size:1.5rem;color:#543211;margin-bottom:4px">🔬 ${isl.labName}</h2>
+          <p style="font-size:0.9rem;color:var(--ink-soft);margin-bottom:12px">${isl.labDesc}</p>
+          ${labWidgetHtml}
+        </section>
+
+        <aside class="panel" style="display:grid;gap:10px">
+          <h3 style="font-family:var(--f-display);font-size:1.35rem;color:#543211">📘 Subtopik Konsep</h3>
+          ${isl.concepts.map((c, idx) => `
+            <div style="padding:10px 12px;border-radius:10px;background:#fffdf7;border:2px solid #dec394">
+              <b style="color:#0f3f59">${idx + 1}. ${esc(c.title)}</b>
+              <p style="font-size:0.86rem;color:var(--ink-soft);margin-top:2px">${formatMathHTML(c.body)}</p>
+            </div>`).join('')}
+
+          ${isConcluded ? `
+            <div style="padding:11px 12px;border-radius:10px;background:#fef3c7;border:2px solid #f59e0b;font-size:0.88rem;animation:viewIn 0.25s ease">
+              <b style="color:#9a3412">💡 Kesimpulan Rumus Utama:</b>
+              <p style="margin-top:4px">${formatMathHTML(isl.formulaTip)}</p>
+            </div>` : `
+            <div style="padding:11px 12px;border-radius:10px;background:#f8fafc;border:2px dashed #94a3b8;display:grid;gap:8px;text-align:center">
+              <small style="color:var(--ink-soft);font-weight:700">
+                ${tries === 0
+                  ? '🔒 Coba ubah angka atau klik tombol di simulasi (min. 1 percobaan) untuk menyimpulkan rumus!'
+                  : `✅ Eksplorasi tercatat (${tries}× percobaan). Siap menarik kesimpulan?`}
+              </small>
+              <button class="gbtn gbtn-green gbtn-sm gbtn-full" ${tries === 0 ? 'disabled' : ''} onclick="concludeLabFormula('${isl.id}')">
+                🔎 Simpulkan Rumus Sekarang!
+              </button>
+            </div>`}
+
+          <button class="gbtn gbtn-gold gbtn-full" onclick="startExpedition('${isl.id}', 'practice', 0)">
+            🌿 Uji Pemahaman (Latihan)
+          </button>
+        </aside>
+      </div>
+    </div>`;
+}
+
+function concludeLabFormula(id) {
+  labState.concluded[id] = true;
+  audio.play('correct');
+  createConfetti(14);
+  renderLab();
+}
+
+function switchLab(id) { activeLabId = id; audio.play('click'); renderLab(); }
+
+function renderNumberLineLab() {
+  const { numA: a, numOp: op, numB: b } = labState;
+  const res = op === '+' ? a + b : a - b;
+  const clamped = Math.max(-10, Math.min(10, res));
+  const xPos = n => 30 + ((n + 10) / 20) * 540;
+  const xa = xPos(Math.max(-10, Math.min(10, a)));
+  const xr = xPos(clamped);
+  const midX = (xa + xr) / 2;
+  const arcY = Math.max(16, 68 - Math.abs(xr - xa) * 0.14);
+
+  const ticks = Array.from({ length: 21 }, (_, idx) => {
+    const val = idx - 10;
+    const x = xPos(val);
+    return `
+      <line x1="${x}" y1="74" x2="${x}" y2="${val === 0 ? 94 : 88}" stroke="${val === 0 ? '#dc2626' : '#334155'}" stroke-width="${val === 0 ? 3 : 2}"/>
+      <text x="${x}" y="110" font-family="Fredoka" font-size="12" font-weight="700" fill="${val < 0 ? '#dc2626' : (val > 0 ? '#0f766e' : '#0f172a')}" text-anchor="middle">${val}</text>`;
+  }).join('');
+
+  const mulOp = labState.mulOp || 'mul';
+  const mA = labState.mulA;
+  const mB = labState.mulB;
+  const isDiv = mulOp === 'div';
+  const divByZero = isDiv && mB === 0;
+  let mulResText = '';
+  if (divByZero) {
+    mulResText = '∅';
+  } else if (isDiv) {
+    const q = mA / mB;
+    mulResText = Number.isInteger(q) ? String(q) : q.toFixed(2).replace(/\.?0+$/, '');
+  } else {
+    mulResText = String(mA * mB);
+  }
+  let signRuleNote = '';
+  if (divByZero) {
+    signRuleNote = '⚠️ Pembagian dengan 0 tidak terdefinisi!';
+  } else if (mA === 0 || mB === 0) {
+    signRuleNote = 'ℹ️ Bilangan 0 menghasilkan 0 (netral, bukan positif/negatif)';
+  } else if ((mA > 0 && mB > 0) || (mA < 0 && mB < 0)) {
+    signRuleNote = isDiv ? '✅ Tanda SAMA (Pembagian) → Hasil POSITIF (+)' : '✅ Tanda SAMA (Perkalian) → Hasil POSITIF (+)';
+  } else {
+    signRuleNote = isDiv ? '🔸 Tanda BEDA (Pembagian) → Hasil NEGATIF (−)' : '🔸 Tanda BEDA (Perkalian) → Hasil NEGATIF (−)';
+  }
+
+  return `
+    <div class="lab-canvas-box">
+      <b style="color:#543211;font-size:0.95rem">1. Simulasi Garis Bilangan (Penjumlahan &amp; Pengurangan)</b>
+      <svg viewBox="0 0 600 130" style="width:100%;background:#f0f9ff;border-radius:10px;border:2px solid #bae6fd">
+        <line x1="20" y1="82" x2="580" y2="82" stroke="#165e7a" stroke-width="3.5" stroke-linecap="round"/>
+        ${ticks}
+        ${xa !== xr ? `<path d="M ${xa} 76 Q ${midX} ${arcY} ${xr} 76" fill="none" stroke="#e5a93c" stroke-width="3.5" stroke-dasharray="5 4"/>` : ''}
+        <circle cx="${xa}" cy="76" r="7" fill="#0284c7" stroke="#fff" stroke-width="2"/>
+        <circle cx="${xr}" cy="76" r="9" fill="#16a34a" stroke="#fff" stroke-width="2.5"/>
+        <text x="${xr}" y="60" font-family="Lilita One" font-size="14" fill="#15803d" text-anchor="middle">${res}</text>
+      </svg>
+      <div class="lab-controls eq-row">
+        <div class="ctrl-group eq-num">
+          <button class="num-btn" onclick="stepLab('numA',-1,-10,10)">−</button>
+          <b class="eq-val tnum">${a}</b>
+          <button class="num-btn" onclick="stepLab('numA',1,-10,10)">+</button>
+        </div>
+        <button class="gbtn gbtn-gold eq-op-btn" onclick="toggleLabOp()" title="Klik untuk ganti operasi + / −">${op === '+' ? '+' : '−'}</button>
+        <div class="ctrl-group eq-num">
+          <button class="num-btn" onclick="stepLab('numB',-1,-10,10)">−</button>
+          <b class="eq-val tnum">${b < 0 ? `(${b})` : b}</b>
+          <button class="num-btn" onclick="stepLab('numB',1,-10,10)">+</button>
+        </div>
+        <span class="eq-sign">=</span>
+        <span class="eq-res tnum">${res}</span>
+      </div>
+
+      <div style="padding:10px;border-radius:10px;background:#fffbeb;border:2px solid #fde68a;display:grid;gap:8px;text-align:center">
+        <b style="color:#543211;font-size:0.95rem">2. Simulasi Aturan Tanda Perkalian (×) &amp; Pembagian (÷)</b>
+        <div class="lab-controls eq-row">
+          <div class="ctrl-group eq-num">
+            <button class="num-btn" onclick="stepLab('mulA',-1,-15,15)">−</button>
+            <b class="eq-val tnum">${mA < 0 ? `(${mA})` : mA}</b>
+            <button class="num-btn" onclick="stepLab('mulA',1,-15,15)">+</button>
+          </div>
+          <button class="gbtn gbtn-gold eq-op-btn" onclick="toggleMulDivOp()" title="Klik untuk ganti operasi × / ÷">${isDiv ? '÷' : '×'}</button>
+          <div class="ctrl-group eq-num">
+            <button class="num-btn" onclick="stepLab('mulB',-1,-9,9)">−</button>
+            <b class="eq-val tnum">${mB < 0 ? `(${mB})` : mB}</b>
+            <button class="num-btn" onclick="stepLab('mulB',1,-9,9)">+</button>
+          </div>
+          <span class="eq-sign">=</span>
+          <span class="eq-res tnum">${mulResText}</span>
+        </div>
+        <div class="lab-controls" style="justify-content:center;gap:6px">
+          <button class="gbtn gbtn-sm gbtn-wood" onclick="setMulDivPreset(-12,'div',3)">−12 ÷ 3</button>
+          <button class="gbtn gbtn-sm gbtn-wood" onclick="setMulDivPreset(-15,'div',-5)">−15 ÷ (−5)</button>
+          <button class="gbtn gbtn-sm gbtn-wood" onclick="setMulDivPreset(-4,'mul',-3)">−4 × (−3)</button>
+        </div>
+        <div class="lab-readout tnum">${signRuleNote}</div>
+      </div>
+    </div>`;
+}
+
+function pizzaSVG(num, den, color) {
+  const n = Math.max(0, Math.min(den, num));
+  const cx = 65, cy = 65, r = 54;
+  if (n === den) return `<svg viewBox="0 0 130 130" style="width:115px;height:115px"><circle cx="${cx}" cy="${cy}" r="${r}" fill="${color}" stroke="#543211" stroke-width="3"/></svg>`;
+  const slices = Array.from({ length: den }, (_, i) => {
+    const a1 = (i / den) * Math.PI * 2 - Math.PI / 2;
+    const a2 = ((i + 1) / den) * Math.PI * 2 - Math.PI / 2;
+    const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+    const x2 = cx + r * Math.cos(a2), y2 = cy + r * Math.sin(a2);
+    const large = (1 / den) > 0.5 ? 1 : 0;
+    return `<path d="M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z" fill="${i < n ? color : '#f3e7ce'}" stroke="#543211" stroke-width="2.2"/>`;
+  }).join('');
+  return `<svg viewBox="0 0 130 130" style="width:115px;height:115px">${slices}</svg>`;
+}
+
+function renderFractionLab() {
+  const n1 = labState.fracNumA, d1 = labState.fracDenA;
+  const n2 = labState.fracNumB, d2 = labState.fracDenB;
+  const v1 = n1 / d1;
+  const v2 = n2 / d2;
+  const sym = Math.abs(v1 - v2) < 1e-9 ? '=' : (v1 > v2 ? '>' : '<');
+  const note = sym === '=' ? 'Pecahan Senilai!' : (sym === '>' ? 'Pecahan Kiri Lebih Besar' : 'Pecahan Kanan Lebih Besar');
+  const gcd = (x, y) => (y === 0 ? Math.abs(x) : gcd(y, x % y));
+  const sumN = n1 * d2 + n2 * d1, sumD = d1 * d2, gs = gcd(sumN, sumD);
+  const mulN = n1 * n2, mulD = d1 * d2, gm = gcd(mulN, mulD);
+
+  return `
+    <div class="lab-canvas-box">
+      <b style="color:#543211;font-size:0.95rem">1. Pemotong Pizza, Persen &amp; Pecahan Senilai</b>
+      <div class="frac-compare-grid">
+        <div style="display:grid;justify-items:center;gap:8px">
+          ${pizzaSVG(n1, d1, '#f59e0b')}
+          <div class="frac-compare-line tnum">${fracHtml(n1, d1)} <span>= ${(v1 * 100).toFixed(0)}%</span></div>
+          <div class="frac-stepper">
+            <div class="frac-step-row"><button class="num-btn" onclick="stepFrac('A','num',-1)">−</button><b class="frac-step-val tnum">${n1}</b><button class="num-btn" onclick="stepFrac('A','num',1)">+</button></div>
+            <div class="frac-step-bar"></div>
+            <div class="frac-step-row"><button class="num-btn" onclick="stepFrac('A','den',-1)">−</button><b class="frac-step-val tnum">${d1}</b><button class="num-btn" onclick="stepFrac('A','den',1)">+</button></div>
+          </div>
+        </div>
+        <div style="font-family:var(--f-display);font-size:2.2rem;color:#0f3f59">${sym}</div>
+        <div style="display:grid;justify-items:center;gap:8px">
+          ${pizzaSVG(n2, d2, '#0d9488')}
+          <div class="frac-compare-line tnum">${fracHtml(n2, d2)} <span>= ${(v2 * 100).toFixed(0)}%</span></div>
+          <div class="frac-stepper">
+            <div class="frac-step-row"><button class="num-btn" onclick="stepFrac('B','num',-1)">−</button><b class="frac-step-val tnum">${n2}</b><button class="num-btn" onclick="stepFrac('B','num',1)">+</button></div>
+            <div class="frac-step-bar"></div>
+            <div class="frac-step-row"><button class="num-btn" onclick="stepFrac('B','den',-1)">−</button><b class="frac-step-val tnum">${d2}</b><button class="num-btn" onclick="stepFrac('B','den',1)">+</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="lab-readout tnum">${fracHtml(n1, d1)} <span>(${v1.toFixed(2)})</span> <span>${sym}</span> ${fracHtml(n2, d2)} <span>(${v2.toFixed(2)}) — ${note}</span></div>
+      <div style="padding:10px;border-radius:10px;background:#fffbeb;border:2px solid #fde68a;display:grid;gap:6px;text-align:center">
+        <b style="color:#543211;font-size:0.94rem">2. Simulasi Operasi Otomatis Dua Pecahan</b>
+        <div style="display:flex;justify-content:center;gap:14px;flex-wrap:wrap;font-size:0.96rem" class="tnum">
+          <span>Tambah: ${fracHtml(n1, d1)} + ${fracHtml(n2, d2)} = <b>${fracHtml(sumN / gs, sumD / gs)}</b></span>
+          <span>Kali: ${fracHtml(n1, d1)} × ${fracHtml(n2, d2)} = <b>${fracHtml(mulN / gm, mulD / gm)}</b></span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderVennLab() {
+  const nums = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const A = nums.filter(n => ['A', 'AB'].includes(labState.vennMap[n]));
+  const B = nums.filter(n => ['B', 'AB'].includes(labState.vennMap[n]));
+  const inter = nums.filter(n => labState.vennMap[n] === 'AB');
+  const union = nums.filter(n => labState.vennMap[n] !== 'S');
+  const diff = nums.filter(n => labState.vennMap[n] === 'A');
+  const compA = nums.filter(n => !['A', 'AB'].includes(labState.vennMap[n]));
+
+  let resultLabel = '', resultSet = [];
+  if (labState.vennOp === 'inter') { resultLabel = 'Irisan (A ∩ B)'; resultSet = inter; }
+  else if (labState.vennOp === 'union') { resultLabel = 'Gabungan (A ∪ B)'; resultSet = union; }
+  else if (labState.vennOp === 'diff') { resultLabel = 'Selisih (A − B)'; resultSet = diff; }
+  else { resultLabel = 'Komplemen (Aᶜ)'; resultSet = compA; }
+
+  const onlyA = nums.filter(n => labState.vennMap[n] === 'A');
+  const onlyB = nums.filter(n => labState.vennMap[n] === 'B');
+  const outS = nums.filter(n => labState.vennMap[n] === 'S');
+
+  const op = labState.vennOp;
+  const activeRegionLayer = op === 'inter'
+    ? `<circle cx="255" cy="94" r="64" clip-path="url(#vennClipA)" fill="#34d399" fill-opacity="0.88"/>`
+    : (op === 'union'
+      ? `<g opacity="0.86"><circle cx="165" cy="94" r="64" fill="#fbbf24"/><circle cx="255" cy="94" r="64" fill="#fbbf24"/></g>`
+      : (op === 'diff'
+        ? `<circle cx="165" cy="94" r="64" mask="url(#vennMaskOnlyA)" fill="#c084fc" fill-opacity="0.88"/>`
+        : `<rect x="8" y="8" width="404" height="169" rx="10" mask="url(#vennMaskCompA)" fill="#fdba74" fill-opacity="0.86"/>`));
+
+  const inOnlyA = op === 'union' || op === 'diff';
+  const inInter = op === 'inter' || op === 'union';
+  const inOnlyB = op === 'union' || op === 'comp';
+  const inOutS = op === 'comp';
+
+  return `
+    <div class="lab-canvas-box">
+      <svg viewBox="0 0 420 185" style="width:100%;background:#ffffff;border-radius:10px;border:2px solid #cbd5e1">
+        <defs>
+          <clipPath id="vennClipA"><circle cx="165" cy="94" r="64"/></clipPath>
+          <mask id="vennMaskOnlyA">
+            <rect x="0" y="0" width="420" height="185" fill="#fff"/>
+            <circle cx="255" cy="94" r="64" fill="#000"/>
+          </mask>
+          <mask id="vennMaskCompA">
+            <rect x="8" y="8" width="404" height="169" rx="10" fill="#fff"/>
+            <circle cx="165" cy="94" r="64" fill="#000"/>
+          </mask>
+        </defs>
+        <rect x="8" y="8" width="404" height="169" rx="10" fill="#f8fafc"/>
+        <circle cx="165" cy="94" r="64" fill="#ffffff" fill-opacity="0.9"/>
+        <circle cx="255" cy="94" r="64" fill="#ffffff" fill-opacity="0.9"/>
+        ${activeRegionLayer}
+        <rect x="8" y="8" width="404" height="169" rx="10" fill="none" stroke="#64748b" stroke-width="2"/>
+        <circle cx="165" cy="94" r="64" fill="none" stroke="#7c3aed" stroke-width="3.5"/>
+        <circle cx="255" cy="94" r="64" fill="none" stroke="#0284c7" stroke-width="3.5"/>
+        <text x="20" y="26" font-family="Fredoka" font-size="13" font-weight="700" fill="#334155">S = {1..10}</text>
+        <text x="103" y="34" font-family="Lilita One" font-size="17" fill="#6d28d9" paint-order="stroke" stroke="#ffffff" stroke-width="4">A</text>
+        <text x="307" y="34" font-family="Lilita One" font-size="17" fill="#0369a1" paint-order="stroke" stroke="#ffffff" stroke-width="4">B</text>
+        <text x="135" y="100" font-family="Fredoka" font-size="${inOnlyA ? '15.5' : '13.5'}" font-weight="${inOnlyA ? '800' : '600'}" fill="${inOnlyA ? '#0f172a' : '#64748b'}" text-anchor="middle">${onlyA.join(', ') || '-'}</text>
+        <text x="210" y="100" font-family="Fredoka" font-size="${inInter ? '15.5' : '13.5'}" font-weight="${inInter ? '800' : '600'}" fill="${inInter ? '#0f172a' : '#64748b'}" text-anchor="middle">${inter.join(', ') || '-'}</text>
+        <text x="285" y="100" font-family="Fredoka" font-size="${inOnlyB ? '15.5' : '13.5'}" font-weight="${inOnlyB ? '800' : '600'}" fill="${inOnlyB ? '#0f172a' : '#64748b'}" text-anchor="middle">${onlyB.join(', ') || '-'}</text>
+        <text x="22" y="166" font-family="Fredoka" font-size="${inOutS ? '13.5' : '12'}" font-weight="${inOutS ? '800' : '600'}" fill="${inOutS ? '#0f172a' : '#475569'}">Luar: ${outS.join(', ') || '-'}</text>
+      </svg>
+      <div class="lab-controls">
+        <button class="gbtn gbtn-sm ${labState.vennOp === 'inter' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setVennOp('inter')">A ∩ B</button>
+        <button class="gbtn gbtn-sm ${labState.vennOp === 'union' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setVennOp('union')">A ∪ B</button>
+        <button class="gbtn gbtn-sm ${labState.vennOp === 'diff' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setVennOp('diff')">A − B</button>
+        <button class="gbtn gbtn-sm ${labState.vennOp === 'comp' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setVennOp('comp')">Aᶜ</button>
+      </div>
+      <div class="venn-grid">
+        ${nums.map(n => {
+          const loc = labState.vennMap[n];
+          const cls = loc === 'A' ? 'in-a' : (loc === 'B' ? 'in-b' : (loc === 'AB' ? 'in-ab' : ''));
+          return `<button class="venn-item-btn ${cls}" onclick="cycleVennNum(${n})">${n} (${loc === 'S' ? 'Luar' : loc})</button>`;
+        }).join('')}
+      </div>
+      <div class="lab-readout">${resultLabel} = { ${resultSet.join(', ')} } · n(A)=${A.length} (Himp. Bagian 2ⁿ=${Math.pow(2, A.length)}) · n(B)=${B.length}</div>
+    </div>`;
+}
+
+function renderAlgebraLab() {
+  const val = labState.algA * labState.algX + labState.algB;
+  const leftW = labState.scaleX + labState.scaleOffset;
+  const diff = leftW - labState.scaleTarget;
+  const tilt = Math.max(-14, Math.min(14, -diff * 3.5));
+  const balanced = diff === 0;
+
+  return `
+    <div class="lab-canvas-box">
+      <div style="padding:10px;border-radius:10px;background:#f8fafc;border:2px solid #cbd5e1;display:grid;gap:8px">
+        <b>1. Mesin Substitusi: ${labState.algA}x + (${labState.algB})</b>
+        <div class="lab-controls">
+          <div class="ctrl-group">Koef (a): <b>${labState.algA}</b> <button class="num-btn" onclick="stepLab('algA',-1,1,9)">-</button><button class="num-btn" onclick="stepLab('algA',1,1,9)">+</button></div>
+          <div class="ctrl-group">Konstanta (b): <b>${labState.algB}</b> <button class="num-btn" onclick="stepLab('algB',-1,-9,9)">-</button><button class="num-btn" onclick="stepLab('algB',1,-9,9)">+</button></div>
+          <div class="ctrl-group">Nilai x: <b>${labState.algX}</b> <button class="num-btn" onclick="stepLab('algX',-1,-5,10)">-</button><button class="num-btn" onclick="stepLab('algX',1,-5,10)">+</button></div>
+        </div>
+        <div class="lab-readout tnum">${labState.algA}(${labState.algX}) + (${labState.algB}) = ${val}</div>
+      </div>
+
+      <div style="padding:10px;border-radius:10px;background:#fffbeb;border:2px solid #fde68a;display:grid;gap:8px;text-align:center">
+        <b>2. Timbangan Persamaan: Cari x agar x + ${labState.scaleOffset} = ${labState.scaleTarget}</b>
+        <svg viewBox="0 0 360 118" style="width:100%;max-width:340px;margin:0 auto">
+          <polygon points="180,50 165,106 195,106" fill="#8c5928"/>
+          <g transform="rotate(${tilt} 180 50)">
+            <line x1="50" y1="50" x2="310" y2="50" stroke="#543211" stroke-width="6" stroke-linecap="round"/>
+            <rect x="42" y="22" width="76" height="24" rx="6" fill="#0d9488"/>
+            <text x="80" y="39" font-family="Fredoka" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">${labState.scaleX} + ${labState.scaleOffset} = ${leftW}</text>
+            <rect x="242" y="22" width="76" height="24" rx="6" fill="#d97706"/>
+            <text x="280" y="39" font-family="Fredoka" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">${labState.scaleTarget}</text>
+          </g>
+        </svg>
+        <div class="lab-controls" style="justify-content:center">
+          <div class="ctrl-group">Coba nilai x: <b>${labState.scaleX}</b>
+            <button class="num-btn" onclick="stepLab('scaleX',-1,0,12)">-</button>
+            <button class="num-btn" onclick="stepLab('scaleX',1,0,12)">+</button>
+          </div>
+          <span style="font-weight:700;color:${balanced ? '#15803d' : '#b91c1c'}">
+            ${balanced ? '✅ SEIMBANG! (x = ' + labState.scaleX + ')' : (leftW < labState.scaleTarget ? 'Terlalu ringan!' : 'Terlalu berat!')}
+          </span>
+        </div>
+      </div>
+
+      <div style="padding:10px;border-radius:10px;background:#f0fdf4;border:2px solid #86efac;display:grid;gap:8px;text-align:center">
+        <b>3. Simulasi Sifat Distributif: k(x + m) = kx + km</b>
+        <div class="lab-controls" style="justify-content:center">
+          <div class="ctrl-group">Pengali (k): <b>${labState.algDistK}</b> <button class="num-btn" onclick="stepLab('algDistK',-1,2,9)">-</button><button class="num-btn" onclick="stepLab('algDistK',1,2,9)">+</button></div>
+          <div class="ctrl-group">Suku (m): <b>${labState.algDistM}</b> <button class="num-btn" onclick="stepLab('algDistM',-1,1,9)">-</button><button class="num-btn" onclick="stepLab('algDistM',1,1,9)">+</button></div>
+        </div>
+        <div class="lab-readout tnum">${labState.algDistK}(x + ${labState.algDistM}) = ${labState.algDistK}x + ${labState.algDistK * labState.algDistM}</div>
+      </div>
+    </div>`;
+}
+
+function stepLab(key, delta, min, max) {
+  labState[key] = Math.max(min, Math.min(max, labState[key] + delta));
+  labState.interactions[activeLabId] = (labState.interactions[activeLabId] || 0) + 1;
+  audio.play('click');
+  renderLab();
+}
+function toggleLabOp() {
+  labState.numOp = labState.numOp === '+' ? '-' : '+';
+  labState.interactions['bilangan-bulat'] = (labState.interactions['bilangan-bulat'] || 0) + 1;
+  audio.play('click');
+  renderLab();
+}
+function toggleMulDivOp() {
+  labState.mulOp = labState.mulOp === 'div' ? 'mul' : 'div';
+  if (labState.mulOp === 'div' && labState.mulB === 0) labState.mulB = 2;
+  labState.interactions['bilangan-bulat'] = (labState.interactions['bilangan-bulat'] || 0) + 1;
+  audio.play('click');
+  renderLab();
+}
+function setMulDivPreset(a, op, b) {
+  labState.mulA = a;
+  labState.mulOp = op;
+  labState.mulB = b;
+  labState.interactions['bilangan-bulat'] = (labState.interactions['bilangan-bulat'] || 0) + 1;
+  audio.play('click');
+  renderLab();
+}
+function stepFrac(side, part, delta) {
+  if (side === 'A') {
+    if (part === 'den') { labState.fracDenA = Math.max(1, Math.min(12, labState.fracDenA + delta)); labState.fracNumA = Math.min(labState.fracNumA, labState.fracDenA); }
+    else labState.fracNumA = Math.max(0, Math.min(labState.fracDenA, labState.fracNumA + delta));
+  } else {
+    if (part === 'den') { labState.fracDenB = Math.max(1, Math.min(12, labState.fracDenB + delta)); labState.fracNumB = Math.min(labState.fracNumB, labState.fracDenB); }
+    else labState.fracNumB = Math.max(0, Math.min(labState.fracDenB, labState.fracNumB + delta));
+  }
+  labState.interactions.pecahan = (labState.interactions.pecahan || 0) + 1;
+  audio.play('click');
+  renderLab();
+}
+function setVennOp(op) {
+  labState.vennOp = op;
+  labState.interactions.himpunan = (labState.interactions.himpunan || 0) + 1;
+  audio.play('click');
+  renderLab();
+}
+function cycleVennNum(n) {
+  const order = ['A', 'AB', 'B', 'S'];
+  labState.vennMap[n] = order[(order.indexOf(labState.vennMap[n]) + 1) % order.length];
+  labState.interactions.himpunan = (labState.interactions.himpunan || 0) + 1;
+  audio.play('click');
+  renderLab();
+}
+
+function renderPlsvLab() {
+  const leftW = labState.plsvA * labState.plsvX + labState.plsvB;
+  const rightW = labState.plsvC * labState.plsvX + labState.plsvD;
+  const diff = leftW - rightW;
+  const tilt = Math.max(-14, Math.min(14, -diff * 2.5));
+  const balanced = diff === 0;
+  const neg = labState.ptlsvSign < 0;
+
+  return `
+    <div class="lab-canvas-box">
+      <div style="padding:10px;border-radius:10px;background:#eef2ff;border:2px solid #c7d2fe;display:grid;gap:8px;text-align:center">
+        <b>1. Neraca Keadilan PLSV: ${labState.plsvA}x + ${labState.plsvB} = ${labState.plsvC}x + ${labState.plsvD}</b>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center">
+          <button class="gbtn gbtn-sm gbtn-wood" onclick="setPlsvPreset(2,3,1,7)">2x+3 = x+7</button>
+          <button class="gbtn gbtn-sm gbtn-wood" onclick="setPlsvPreset(3,2,1,10)">3x+2 = x+10</button>
+          <button class="gbtn gbtn-sm gbtn-wood" onclick="setPlsvPreset(4,1,2,11)">4x+1 = 2x+11</button>
+        </div>
+        <svg viewBox="0 0 360 116" style="width:100%;max-width:340px;margin:0 auto">
+          <polygon points="180,50 165,104 195,104" fill="#8c5928"/>
+          <g transform="rotate(${tilt} 180 50)">
+            <line x1="46" y1="50" x2="314" y2="50" stroke="#543211" stroke-width="6" stroke-linecap="round"/>
+            <rect x="26" y="20" width="110" height="26" rx="6" fill="#4f46e5"/>
+            <text x="81" y="38" font-family="Fredoka" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">${labState.plsvA}(${labState.plsvX})+${labState.plsvB} = ${leftW}</text>
+            <rect x="224" y="20" width="110" height="26" rx="6" fill="#d97706"/>
+            <text x="279" y="38" font-family="Fredoka" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">${labState.plsvC}(${labState.plsvX})+${labState.plsvD} = ${rightW}</text>
+          </g>
+        </svg>
+        <div class="lab-controls" style="justify-content:center">
+          <div class="ctrl-group">Uji nilai x: <b>${labState.plsvX}</b> <button class="num-btn" onclick="stepLab('plsvX',-1,-3,12)">-</button><button class="num-btn" onclick="stepLab('plsvX',1,-3,12)">+</button></div>
+          <div class="ctrl-group">Ruas Kanan (d): <b>${labState.plsvD}</b> <button class="num-btn" onclick="stepLab('plsvD',-1,1,15)">-</button><button class="num-btn" onclick="stepLab('plsvD',1,1,15)">+</button></div>
+        </div>
+        <div class="lab-readout tnum" style="color:${balanced ? '#15803d' : '#b91c1c'}">
+          ${balanced ? `✅ SEIMBANG! Solusi tepat: x = ${labState.plsvX}` : (leftW < rightW ? `Ruas kiri (${leftW}) lebih ringan daripada kanan (${rightW})` : `Ruas kiri (${leftW}) lebih berat daripada kanan (${rightW})`)}
+        </div>
+      </div>
+
+      <div style="padding:10px;border-radius:10px;background:#fff7ed;border:2px solid #fed7aa;display:grid;gap:8px;text-align:center">
+        <b>2. Aturan Pembalikan Tanda PtLSV: (${labState.ptlsvSign})x &lt; -8</b>
+        <div>
+          <button class="gbtn gbtn-sm gbtn-gold" onclick="togglePtlsvSign()">
+            🔄 Ubah Koefisien (${labState.ptlsvSign} ↔ ${-labState.ptlsvSign})
+          </button>
+        </div>
+        <div class="lab-readout tnum">
+          ${neg
+            ? `Dibagi ${labState.ptlsvSign} (negatif) → tanda &lt; BERBALIK menjadi &gt; → <b>x &gt; 4</b>`
+            : `Dibagi +${labState.ptlsvSign} (positif) → tanda tetap &lt; → <b>x &lt; -4</b>`}
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderPythagorasLab() {
+  const a = labState.pythA;
+  const b = labState.pythB;
+  const c2 = a * a + b * b;
+  const c = Math.sqrt(c2);
+  const isTriple = Number.isInteger(c);
+  const cText = isTriple ? String(c) : c.toFixed(2);
+  const wPx = Math.min(168, Math.max(48, a * 14));
+  const hPx = Math.min(96, Math.max(36, b * 8));
+  const x0 = 118, y0 = 122;
+
+  return `
+    <div class="lab-canvas-box">
+      <div style="padding:10px;border-radius:10px;background:#f0fdfa;border:2px solid #99f6e4;display:grid;gap:8px;text-align:center">
+        <b>1. Pembuktian Luas Kuadrat Siku-Siku: a² + b² = c²</b>
+        <svg viewBox="0 0 360 152" style="width:100%;max-width:350px;margin:0 auto">
+          <polygon points="${x0},${y0} ${x0 + wPx},${y0} ${x0},${y0 - hPx}" fill="#ccfbf1" stroke="#0f766e" stroke-width="3.5" stroke-linejoin="round"/>
+          <polyline points="${x0 + 12},${y0} ${x0 + 12},${y0 - 12} ${x0},${y0 - 12}" fill="none" stroke="#0f766e" stroke-width="2.5"/>
+          <text x="${x0 + wPx / 2}" y="${y0 + 18}" font-family="Fredoka" font-size="13" font-weight="700" fill="#0f766e" text-anchor="middle">a = ${a} (a² = ${a * a})</text>
+          <text x="${x0 - 10}" y="${y0 - hPx / 2 - 2}" font-family="Fredoka" font-size="13" font-weight="700" fill="#0369a1" text-anchor="end">b = ${b}</text>
+          <text x="${x0 - 10}" y="${y0 - hPx / 2 + 13}" font-family="Fredoka" font-size="11.5" font-weight="600" fill="#0369a1" text-anchor="end">(b² = ${b * b})</text>
+          <text x="${x0 + wPx / 2 + 22}" y="${y0 - hPx / 2 - 4}" font-family="Lilita One" font-size="14" fill="#b45309">c = ${cText}</text>
+        </svg>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center">
+          <button class="gbtn gbtn-sm gbtn-wood" onclick="setPythPreset(3,4)">Tripel (3,4,5)</button>
+          <button class="gbtn gbtn-sm gbtn-wood" onclick="setPythPreset(5,12)">Tripel (5,12,13)</button>
+          <button class="gbtn gbtn-sm gbtn-wood" onclick="setPythPreset(8,6)">Tripel (6,8,10)</button>
+        </div>
+        <div class="lab-controls" style="justify-content:center">
+          <div class="ctrl-group">Alas (a): <b>${a}</b> <button class="num-btn" onclick="stepLab('pythA',-1,2,12)">-</button><button class="num-btn" onclick="stepLab('pythA',1,2,12)">+</button></div>
+          <div class="ctrl-group">Tinggi (b): <b>${b}</b> <button class="num-btn" onclick="stepLab('pythB',-1,2,12)">-</button><button class="num-btn" onclick="stepLab('pythB',1,2,12)">+</button></div>
+        </div>
+        <div class="lab-readout tnum">
+          ${a * a} + ${b * b} = ${c2} → c = √${c2} = <b>${cText}</b>
+          ${isTriple ? ' <span style="color:#15803d">✨ TRIPEL PYTHAGORAS!</span>' : ''}
+        </div>
+      </div>
+
+      <div style="padding:10px;border-radius:10px;background:#fefce8;border:2px solid #fde047;display:grid;gap:4px;text-align:center">
+        <b>2. Efisiensi Rute Kapal</b>
+        <span style="font-size:0.9rem;color:var(--ink-soft)">Memutar sisi siku-siku = <b>${a + b} mil</b> · Potong miring diagonal = <b>${cText} mil</b> (Hemat <b>${(a + b - c).toFixed(1)} mil</b>!)</span>
+      </div>
+
+      ${(() => {
+        const sortedS = [labState.pythSideA, labState.pythSideB, labState.pythSideC].sort((x, y) => x - y);
+        const s1 = sortedS[0], s2 = sortedS[1], sMax = sortedS[2];
+        const validTri = s1 + s2 > sMax;
+        const lhs = s1 * s1 + s2 * s2;
+        const rhs = sMax * sMax;
+        let triKind = '', triColor = '#b45309', cmpOp = '=';
+        if (!validTri) {
+          triKind = `⚠️ Bukan Segitiga (${s1} + ${s2} ≤ ${sMax})`;
+          triColor = '#b91c1c';
+        } else if (lhs === rhs) {
+          cmpOp = '=';
+          triKind = '✅ SEGITIGA SIKU-SIKU (a² + b² = c²)';
+          triColor = '#15803d';
+        } else if (lhs > rhs) {
+          cmpOp = '>';
+          triKind = '🔺 SEGITIGA LANCIP (a² + b² > c²)';
+          triColor = '#0284c7';
+        } else {
+          cmpOp = '<';
+          triKind = '📐 SEGITIGA TUMPUL (a² + b² < c²)';
+          triColor = '#9333ea';
+        }
+        return `
+          <div style="padding:10px;border-radius:10px;background:#eef2ff;border:2px solid #c7d2fe;display:grid;gap:8px;text-align:center">
+            <b>3. Penguji Jenis Segitiga (Bandingkan a² + b² vs c²)</b>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center">
+              <button class="gbtn gbtn-sm gbtn-wood" onclick="setPythTriPreset(3,4,5)">Siku (3,4,5)</button>
+              <button class="gbtn gbtn-sm gbtn-wood" onclick="setPythTriPreset(4,5,6)">Lancip (4,5,6)</button>
+              <button class="gbtn gbtn-sm gbtn-wood" onclick="setPythTriPreset(5,6,9)">Tumpul (5,6,9)</button>
+            </div>
+            <div class="lab-controls" style="justify-content:center">
+              <div class="ctrl-group">Sisi 1: <b>${labState.pythSideA}</b> <button class="num-btn" onclick="stepLab('pythSideA',-1,3,12)">-</button><button class="num-btn" onclick="stepLab('pythSideA',1,3,12)">+</button></div>
+              <div class="ctrl-group">Sisi 2: <b>${labState.pythSideB}</b> <button class="num-btn" onclick="stepLab('pythSideB',-1,3,12)">-</button><button class="num-btn" onclick="stepLab('pythSideB',1,3,12)">+</button></div>
+              <div class="ctrl-group">Sisi 3: <b>${labState.pythSideC}</b> <button class="num-btn" onclick="stepLab('pythSideC',-1,3,18)">-</button><button class="num-btn" onclick="stepLab('pythSideC',1,3,18)">+</button></div>
+            </div>
+            <div class="lab-readout tnum" style="color:${triColor}">
+              ${validTri ? `${s1}² + ${s2}² (${lhs}) ${cmpOp} ${sMax}² (${rhs}) → ` : ''}<b>${triKind}</b>
+            </div>
+          </div>`;
+      })()}
+    </div>`;
+}
+
+function renderStatistikaLab() {
+  // Bagian 1: Data Tunggal Acak (Belum Berurutan)
+  const raw = labState.statRaw;
+  const sortedRaw = [...raw].sort((x, y) => x - y);
+  const rawSum = raw.reduce((s, v) => s + v, 0);
+  const rawMean = (rawSum / raw.length).toFixed(1).replace(/\.0$/, '');
+  const rawMedian = sortedRaw[2];
+  const rawCnt = {};
+  raw.forEach(v => { rawCnt[v] = (rawCnt[v] || 0) + 1; });
+  const rawMaxF = Math.max(...Object.values(rawCnt));
+  const rawModes = rawMaxF <= 1 ? 'Tidak ada (unik)' : Object.keys(rawCnt).filter(k => rawCnt[k] === rawMaxF).join(', ') + ` (${rawMaxF}×)`;
+  const rawRange = sortedRaw[sortedRaw.length - 1] - sortedRaw[0];
+
+  // Bagian 2: Diagram Batang Frekuensi Nilai (Sumbu X = Nilai 6..10, Tinggi = Banyak Siswa)
+  const scores = [6, 7, 8, 9, 10];
+  const freq = labState.statFreq;
+  const expanded = [];
+  scores.forEach((sc, i) => { for (let k = 0; k < freq[i]; k++) expanded.push(sc); });
+  const totalN = expanded.length;
+  const wSum = expanded.reduce((s, v) => s + v, 0);
+  const fMean = totalN > 0 ? (wSum / totalN).toFixed(2).replace(/\.?0+$/, '') : '0';
+  const midA = Math.floor((totalN - 1) / 2);
+  const midB = Math.floor(totalN / 2);
+  const fMedianVal = totalN > 0 ? (expanded[midA] + expanded[midB]) / 2 : 0;
+  const fMedian = String(fMedianVal).replace(/\.0$/, '');
+  const nonZeroBars = freq.filter(f => f > 0);
+  const maxFreqBar = Math.max(0, ...freq);
+  const allEqualFreq = nonZeroBars.length > 1 && nonZeroBars.every(f => f === nonZeroBars[0]);
+  const modeScores = scores.filter((_, i) => freq[i] === maxFreqBar && maxFreqBar > 0);
+  const fModus = allEqualFreq ? 'Tidak ada (sama rata)' : (modeScores.length ? `Nilai ${modeScores.join(', ')} (${maxFreqBar}×)` : '-');
+  const fRange = totalN > 0 ? (expanded[totalN - 1] - expanded[0]) : 0;
+  const maxBarH = Math.max(4, ...freq);
+  const colors = ['#0284c7', '#0d9488', '#d97706', '#9333ea', '#e11d48'];
+
+  const expandedChips = expanded.map((v, i) => {
+    const isMid = i === midA || i === midB;
+    return `<span class="tnum" style="display:inline-block;padding:2px 6px;border-radius:6px;font-weight:800;font-size:0.82rem;${isMid ? 'background:#16a34a;color:#fff' : 'background:#f1f5f9;color:#334155'}">${v}</span>`;
+  }).join(' ');
+
+  return `
+    <div class="lab-canvas-box">
+      <div style="padding:10px;border-radius:10px;background:#f8fafc;border:2px solid #cbd5e1;display:grid;gap:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+          <b>1. Pengolahan Data Tunggal Acak (Belum Berurutan)</b>
+          <button class="gbtn gbtn-sm gbtn-gold" onclick="randomizeStatRaw()">🎲 Acak Data</button>
+        </div>
+        <div class="stat-5col" style="text-align:center">
+          ${raw.map((val, idx) => `
+            <div style="background:#fff;border:2px solid #cbd5e1;border-radius:10px;padding:6px 3px;display:grid;gap:4px;min-width:0">
+              <small style="font-size:0.66rem;font-weight:700;color:#64748b">Data #${idx + 1}</small>
+              <b class="tnum" style="font-size:1.1rem;color:${colors[idx]}">${val}</b>
+              <div class="stat-btn-pair">
+                <button class="num-btn" onclick="stepStatRaw(${idx},-1)">-</button>
+                <button class="num-btn" onclick="stepStatRaw(${idx},1)">+</button>
+              </div>
+            </div>`).join('')}
+        </div>
+        <div style="background:#fff;border-radius:8px;padding:8px;border:1px solid #e2e8f0;font-size:0.86rem;display:grid;gap:4px;text-align:center">
+          <div>Data Acak: <b class="tnum">[ ${raw.join(', ')} ]</b> · Jumlah = <b>${rawSum}</b></div>
+          <div>
+            Setelah Diurutkan: <span class="tnum">${sortedRaw.map((v, i) => i === 2
+              ? `<b style="background:#16a34a;color:#fff;padding:1px 7px;border-radius:6px">${v}</b>`
+              : `<b>${v}</b>`).join(', ')}</span>
+            <small style="color:#15803d;font-weight:700"> (Tengah = Median)</small>
+          </div>
+        </div>
+        <div class="stat-pills-grid">
+          <div class="stat-pill"><small>MEAN (RATA²)</small><b class="tnum">${rawMean}</b></div>
+          <div class="stat-pill"><small>MEDIAN (TENGAH)</small><b class="tnum">${rawMedian}</b></div>
+          <div class="stat-pill"><small>MODUS (TERBANYAK)</small><b class="tnum">${rawModes}</b></div>
+          <div class="stat-pill"><small>JANGKAUAN</small><b class="tnum">${rawRange}</b></div>
+        </div>
+      </div>
+
+      <div style="padding:10px;border-radius:10px;background:#fffbeb;border:2px solid #fde68a;display:grid;gap:9px">
+        <div style="text-align:center">
+          <b>2. Diagram Batang Frekuensi Nilai (Sumbu X = Nilai, Tinggi = Banyak Siswa)</b>
+          <div style="font-size:0.78rem;color:var(--ink-soft)">Bukan kategori huruf — setiap batang menyatakan <b>berapa siswa</b> yang memperoleh nilai angka tersebut!</div>
+        </div>
+        <div class="stat-5col" style="align-items:end;height:132px;padding:8px 5px;background:#fff;border-radius:10px;border:1px solid #e2e8f0">
+          ${scores.map((sc, idx) => `
+            <div style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:3px;min-width:0">
+              <span class="tnum" style="font-weight:800;font-size:0.76rem;color:${colors[idx]}">${freq[idx]}×</span>
+              <div style="width:68%;height:${Math.round((freq[idx] / maxBarH) * 68) + (freq[idx] > 0 ? 6 : 2)}px;background:${freq[idx] > 0 ? colors[idx] : '#e2e8f0'};border-radius:6px 6px 2px 2px;transition:height 0.15s"></div>
+              <small style="font-size:0.68rem;font-weight:800;color:#334155">Nilai ${sc}</small>
+            </div>`).join('')}
+        </div>
+        <div class="stat-5col" style="text-align:center">
+          ${scores.map((_, idx) => `
+            <div class="stat-btn-pair">
+              <button class="num-btn" onclick="stepStatFreq(${idx},-1)">-</button>
+              <button class="num-btn" onclick="stepStatFreq(${idx},1)">+</button>
+            </div>`).join('')}
+        </div>
+        <div style="background:#fff;border-radius:8px;padding:8px;border:1px solid #fde68a;font-size:0.82rem;display:grid;gap:5px;text-align:center">
+          <div>Data Nilai Terurut (${totalN} siswa · hijau = posisi tengah Median):</div>
+          <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:4px">${expandedChips}</div>
+          <div style="color:var(--ink-soft)">Total Skor = <b class="tnum">${wSum}</b> · Mean = <b class="tnum">${wSum} ÷ ${totalN} = ${fMean}</b></div>
+        </div>
+        <div class="stat-pills-grid">
+          <div class="stat-pill"><small>MEAN FREKUENSI</small><b class="tnum">${fMean}</b></div>
+          <div class="stat-pill"><small>MEDIAN (DATA KE-${midA === midB ? midA + 1 : `${midA + 1}&${midB + 1}`})</small><b class="tnum">${fMedian}</b></div>
+          <div class="stat-pill"><small>MODUS (BATANG TERTINGGI)</small><b class="tnum">${fModus}</b></div>
+          <div class="stat-pill"><small>JANGKAUAN NILAI</small><b class="tnum">${fRange}</b></div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderPeluangLab() {
+  const evCfg = {
+    genap: { label: 'Mata Genap {2,4,6}', nA: 3, frac: '3/6 = 1/2', match: r => r % 2 === 0 },
+    prima: { label: 'Bilangan Prima {2,3,5}', nA: 3, frac: '3/6 = 1/2', match: r => [2, 3, 5].includes(r) },
+    lebih4: { label: 'Lebih dari 4 {5,6}', nA: 2, frac: '2/6 = 1/3', match: r => r > 4 },
+    faktor6: { label: 'Faktor dari 6 {1,2,3,6}', nA: 4, frac: '4/6 = 2/3', match: r => 6 % r === 0 }
+  };
+  const cfg = evCfg[labState.pelEvent] || evCfg.genap;
+  const total = labState.pelCounts.reduce((s, n) => s + n, 0);
+  const hits = labState.pelCounts.reduce((s, n, i) => s + (cfg.match(i + 1) ? n : 0), 0);
+  const empRatio = total > 0 ? (hits / total).toFixed(2) : '0.00';
+  const maxC = Math.max(1, ...labState.pelCounts);
+  const compN = 6 - cfg.nA;
+  const compSimpMap = { 2: '1/3', 3: '1/2', 4: '2/3' };
+  const compFrac = compSimpMap[compN] || `${compN}/6`;
+  const trialN = labState.pelTrialN || 60;
+
+  return `
+    <div class="lab-canvas-box">
+      <div style="padding:10px;border-radius:10px;background:#faf5ff;border:2px solid #e9d5ff;display:grid;gap:8px;text-align:center">
+        <b>1. Kejadian Target pada Dadu Bersisi 6 (n(S) = 6)</b>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center">
+          ${Object.entries(evCfg).map(([k, v]) => `
+            <button class="gbtn gbtn-sm ${labState.pelEvent === k ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setPelEvent('${k}')">${v.label}</button>`).join('')}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+          <button class="gbtn gbtn-sm gbtn-green" onclick="rollPelDice(1)">🎲 Lempar 1×</button>
+          <button class="gbtn gbtn-sm" onclick="rollPelDice(20)">⚡ Lempar 20×</button>
+          <button class="gbtn gbtn-sm gbtn-red" onclick="resetPelDice()">🔄 Reset</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;align-items:end;height:110px;padding:8px 6px;background:#fff;border-radius:10px;border:1px solid #e2e8f0">
+          ${labState.pelCounts.map((cnt, i) => {
+            const isTarget = cfg.match(i + 1);
+            return `
+              <div style="display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:3px;min-width:0">
+                <span class="tnum" style="font-size:0.78rem;font-weight:800">${cnt}</span>
+                <div style="width:70%;height:${Math.round((cnt / maxC) * 62) + 4}px;background:${isTarget ? '#9333ea' : '#cbd5e1'};border-radius:5px 5px 2px 2px"></div>
+                <small style="font-weight:800;color:${isTarget ? '#7e22ce' : '#64748b'}">⚀${i + 1}</small>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <div style="padding:10px;border-radius:10px;background:#f8fafc;border:2px solid #cbd5e1;display:grid;gap:8px;text-align:center">
+        <b>2. Peluang Komplemen P(Aᶜ) &amp; Frekuensi Harapan</b>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;align-items:center">
+          <small style="font-weight:700;color:var(--ink-soft)">Jumlah Uji (N):</small>
+          ${[30, 60, 120].map(n => `
+            <button class="gbtn gbtn-sm ${trialN === n ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setPelTrialN(${n})">N = ${n}</button>`).join('')}
+        </div>
+        <div class="stat-pills-grid">
+          <div class="stat-pill"><small>PELUANG P(A)</small><b class="tnum">${cfg.frac} (${(cfg.nA / 6).toFixed(2)})</b></div>
+          <div class="stat-pill"><small>KOMPLEMEN P(Aᶜ)</small><b class="tnum">${compN}/6 = ${compFrac} (${(compN / 6).toFixed(2)})</b></div>
+          <div class="stat-pill"><small>UJI EMPIRIK (${hits}/${total})</small><b class="tnum">${empRatio}</b></div>
+          <div class="stat-pill"><small>HARAPAN (N=${trialN})</small><b class="tnum">${Math.round((cfg.nA / 6) * trialN)} kali</b></div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderAritmetikaLab() {
+  const realKm = labState.ariMapCm * labState.ariScale;
+  const discCut = Math.round(labState.ariSell * labState.ariDisc / 100);
+  const finalSell = labState.ariSell - discCut;
+  const diff = finalSell - labState.ariBuy;
+  const pct = ((Math.abs(diff) / labState.ariBuy) * 100).toFixed(1);
+  const status = diff > 0 ? `UNTUNG +${diff} Koin (${pct}%)` : (diff < 0 ? `RUGI ${diff} Koin (${pct}%)` : 'IMPAS (0%)');
+  const isSenilai = labState.ariPropMode !== 'berbalik';
+  const wDays = (60 / labState.ariWorkers).toFixed(1).replace(/\.0$/, '');
+
+  return `
+    <div class="lab-canvas-box">
+      <div style="padding:10px;border-radius:10px;background:#fff1f2;border:2px solid #fecdd3;display:grid;gap:8px;text-align:center">
+        <b>1. Skala Peta Pelayaran: 1 : ${labState.ariScale}00.000</b>
+        <div class="lab-controls" style="justify-content:center">
+          <div class="ctrl-group">Jarak Peta (cm): <b>${labState.ariMapCm} cm</b> <button class="num-btn" onclick="stepLab('ariMapCm',-1,1,20)">-</button><button class="num-btn" onclick="stepLab('ariMapCm',1,1,20)">+</button></div>
+          <div class="ctrl-group">Faktor Skala: <b>${labState.ariScale}×10⁵</b> <button class="num-btn" onclick="stepLab('ariScale',-1,1,15)">-</button><button class="num-btn" onclick="stepLab('ariScale',1,1,15)">+</button></div>
+        </div>
+        <div style="background:#fff;border-radius:10px;padding:8px;border:1px solid #fda4af">
+          <div style="height:10px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:6px">
+            <div style="height:100%;width:${Math.min(100, labState.ariMapCm * 5)}%;background:#e11d48"></div>
+          </div>
+          <div class="lab-readout tnum">${labState.ariMapCm} cm × ${labState.ariScale}00.000 = <b>${realKm} km</b> jarak laut sebenarnya</div>
+        </div>
+      </div>
+
+      <div style="padding:10px;border-radius:10px;background:#f0fdf4;border:2px solid #bbf7d0;display:grid;gap:8px;text-align:center">
+        <b>2. Neraca Dagang: Untung, Rugi &amp; Diskon</b>
+        <div class="lab-controls" style="justify-content:center">
+          <div class="ctrl-group">Modal Beli: <b>${labState.ariBuy}</b> <button class="num-btn" onclick="stepLab('ariBuy',-10,20,200)">-</button><button class="num-btn" onclick="stepLab('ariBuy',10,20,200)">+</button></div>
+          <div class="ctrl-group">Harga Label: <b>${labState.ariSell}</b> <button class="num-btn" onclick="stepLab('ariSell',-10,20,250)">-</button><button class="num-btn" onclick="stepLab('ariSell',10,20,250)">+</button></div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;align-items:center">
+          <small style="font-weight:700;color:var(--ink-soft)">Diskon Pembeli:</small>
+          ${[0, 10, 20, 25].map(d => `
+            <button class="gbtn gbtn-sm ${labState.ariDisc === d ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setAriDisc(${d})">${d}%</button>`).join('')}
+        </div>
+        <div class="lab-readout tnum" style="color:${diff > 0 ? '#15803d' : (diff < 0 ? '#b91c1c' : '#475569')}">
+          ${labState.ariDisc > 0 ? `Harga Jual Akhir = <b>${finalSell}</b> (−${discCut} diskon) · ` : ''}
+          ${diff >= 0 ? '📈' : '📉'} ${status} terhadap Modal ${labState.ariBuy}
+        </div>
+      </div>
+
+      <div style="padding:10px;border-radius:10px;background:#fffbeb;border:2px solid #fde68a;display:grid;gap:8px;text-align:center">
+        <b>3. Simulasi Perbandingan Senilai &amp; Berbalik Nilai</b>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center">
+          <button class="gbtn gbtn-sm ${isSenilai ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setAriPropMode('senilai')">📈 Perbandingan Senilai</button>
+          <button class="gbtn gbtn-sm ${!isSenilai ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setAriPropMode('berbalik')">⏱️ Berbalik Nilai</button>
+        </div>
+        ${isSenilai ? `
+          <div class="lab-controls" style="justify-content:center">
+            <div class="ctrl-group">Jumlah Kotak Kristal: <b>${labState.ariQty}</b>
+              <button class="num-btn" onclick="stepLab('ariQty',-1,1,12)">-</button>
+              <button class="num-btn" onclick="stepLab('ariQty',1,1,12)">+</button>
+            </div>
+          </div>
+          <div class="lab-readout tnum">
+            1 kotak = 7 Koin → <b>${labState.ariQty} kotak = ${labState.ariQty * 7} Koin</b> (Searah: kotak ↑ maka harga ↑)
+          </div>
+        ` : `
+          <div class="lab-controls" style="justify-content:center">
+            <div class="ctrl-group">Banyak Pekerja: <b>${labState.ariWorkers} orang</b>
+              <button class="num-btn" onclick="stepAriWorkers(-1)">-</button>
+              <button class="num-btn" onclick="stepAriWorkers(1)">+</button>
+            </div>
+          </div>
+          <div class="lab-readout tnum">
+            Proyek Dermaga (60 orang-hari): <b>${labState.ariWorkers} pekerja → selesai ${wDays} hari</b> (Pekerja ↑ maka hari ↓)
+          </div>
+        `}
+      </div>
+    </div>`;
+}
+
+function setPlsvPreset(a, b, c, d) {
+  labState.plsvA = a; labState.plsvB = b; labState.plsvC = c; labState.plsvD = d;
+  labState.interactions['persamaan-linear'] = (labState.interactions['persamaan-linear'] || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function togglePtlsvSign() {
+  labState.ptlsvSign = -labState.ptlsvSign;
+  labState.interactions['persamaan-linear'] = (labState.interactions['persamaan-linear'] || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function setPythPreset(a, b) {
+  labState.pythA = a; labState.pythB = b;
+  labState.interactions.pythagoras = (labState.interactions.pythagoras || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function stepStatRaw(idx, delta) {
+  labState.statRaw[idx] = Math.max(1, Math.min(20, labState.statRaw[idx] + delta));
+  labState.interactions.statistika = (labState.interactions.statistika || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function randomizeStatRaw() {
+  labState.statRaw = Array.from({ length: 5 }, () => 4 + Math.floor(Math.random() * 12));
+  labState.interactions.statistika = (labState.interactions.statistika || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function stepStatFreq(idx, delta) {
+  const next = Math.max(0, Math.min(8, labState.statFreq[idx] + delta));
+  const totalNext = labState.statFreq.reduce((s, v, i) => s + (i === idx ? next : v), 0);
+  if (totalNext < 1) return;
+  labState.statFreq[idx] = next;
+  labState.interactions.statistika = (labState.interactions.statistika || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function setPelEvent(ev) {
+  labState.pelEvent = ev;
+  labState.interactions.peluang = (labState.interactions.peluang || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function rollPelDice(n) {
+  for (let i = 0; i < n; i++) labState.pelCounts[Math.floor(Math.random() * 6)]++;
+  labState.interactions.peluang = (labState.interactions.peluang || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function resetPelDice() {
+  labState.pelCounts = [0, 0, 0, 0, 0, 0];
+  labState.interactions.peluang = (labState.interactions.peluang || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function setPythTriPreset(a, b, c) {
+  labState.pythSideA = a; labState.pythSideB = b; labState.pythSideC = c;
+  labState.interactions.pythagoras = (labState.interactions.pythagoras || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function setPelTrialN(n) {
+  labState.pelTrialN = n;
+  labState.interactions.peluang = (labState.interactions.peluang || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function setAriDisc(d) {
+  labState.ariDisc = d;
+  labState.interactions.aritmetika = (labState.interactions.aritmetika || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function setAriPropMode(mode) {
+  labState.ariPropMode = mode;
+  labState.interactions.aritmetika = (labState.interactions.aritmetika || 0) + 1;
+  audio.play('click'); renderLab();
+}
+function stepAriWorkers(delta) {
+  const choices = [2, 3, 4, 5, 6, 10, 12];
+  const cur = Math.max(0, choices.indexOf(labState.ariWorkers));
+  const next = Math.max(0, Math.min(choices.length - 1, cur + delta));
+  labState.ariWorkers = choices[next];
+  labState.interactions.aritmetika = (labState.interactions.aritmetika || 0) + 1;
+  audio.play('click'); renderLab();
+}
+
+// ── PAGE: Play (Mission, Practice, Blitz) ─────────────────────────
+function buildQuestionBatch(islandId, count = 5, stage = 1) {
+  const lvl = Math.max(1, Math.min(5, Number(stage) || 1));
+  const curated = shuffle(curatedQuestions[islandId] || []);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    if (lvl >= 3 && i === 0 && curated[0]) out.push(curated[0]);
+    else out.push(window.generateQuestion(islandId, lvl));
+  }
+  return shuffle(out);
+}
+
+function startExpedition(islandId, mode, stage = 1) {
+  audio.play('click');
+  const extraTime = state.hasItem('lantern-reef') ? 15 : 0;
+  playState = {
+    active: true, islandId, mode, stage,
+    questions: mode === 'mission' ? buildQuestionBatch(islandId, 5, stage) : [window.generateQuestion(islandId, mode === 'blitz' ? 3 : 2)],
+    idx: 0, score: 0, answeredCount: 0, streak: 0, coinsEarned: 0,
+    guardianHP: 5, playerHP: 5, answered: false, selected: -1,
+    eliminated: [], spyglassUsed: false, showFormula: false,
+    timeLeft: mode === 'blitz' ? 60 + extraTime : 0, reviewLog: []
+  };
+  navigate('play', { islandId });
+
+  if (mode === 'blitz') {
+    blitzTimer = setInterval(() => {
+      playState.timeLeft--;
+      const el = $('#blitz-clock');
+      if (el) el.textContent = `${playState.timeLeft}d`;
+      if (playState.timeLeft <= 0) { clearTimers(); finishPlay(); }
+    }, 1000);
+  }
+}
+
+function renderPlay() {
+  const ps = playState;
+  const isl = islands.find(x => x.id === ps.islandId) || islands[0];
+  const q = ps.questions[ps.idx];
+  if (!q) return finishPlay();
+
+  const canSpyglass = state.hasItem('spyglass') && !ps.spyglassUsed && !ps.answered;
+  const canFormula = state.hasItem('journal-gold');
+  const gPct = Math.max(0, (ps.guardianHP / 5) * 100);
+  const pPct = Math.max(0, (ps.playerHP / 5) * 100);
+  const lvlTag = { 1: 'Dasar', 2: 'Mudah', 3: 'Menengah', 4: 'Sulit', 5: 'Bos Penjaga' }[ps.stage] || 'Menengah';
+  const modeTitle = ps.mode === 'mission' ? `Misi Stage ${ps.stage} (${lvlTag})` : (ps.mode === 'blitz' ? 'Mode Blitz' : 'Latihan Santai');
+
+  const optsHtml = q.options.map((opt, i) => {
+    let cls = 'opt-btn';
+    const elim = ps.eliminated.includes(i);
+    if (elim) cls += ' eliminated';
+    if (ps.answered) {
+      if (i === q.correct) cls += ' correct';
+      else if (i === ps.selected && i !== q.correct) cls += ' wrong';
+    }
+    return `
+      <button class="${cls}" onclick="${!ps.answered && !elim ? `answerQuestion(${i})` : ''}" ${ps.answered || elim ? 'disabled' : ''}>
+        <span class="opt-key">${LABELS[i]}</span>
+        <span>${formatMathHTML(opt)}</span>
+      </button>`;
+  }).join('');
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="encounter-wrap">
+        <div class="sea-card vs-deck">
+          <div class="duel-side">
+            ${explorerImg('portrait-medallion')}
+            <div style="flex:1;min-width:0">
+              <b>${esc(state.name)}</b>
+              <div class="hp-bar"><div class="hp-fill player" style="width:${ps.mode === 'practice' ? 100 : pPct}%"></div><div class="hp-txt">${ps.mode === 'practice' ? 'Mode Santai' : `Perisai ${ps.playerHP}/5`}</div></div>
+            </div>
+          </div>
+
+          <div style="text-align:center;display:grid;justify-items:center;gap:4px">
+            ${ps.mode === 'blitz'
+              ? `<div class="timer-box tnum" id="blitz-clock">${ps.timeLeft}d</div>`
+              : `<b style="font-family:var(--f-display);font-size:1.5rem;color:#ffd754">VS</b>`}
+            <small style="color:#d2edf5">${modeTitle} · ${isl.title}</small>
+            ${ps.streak >= 2 ? `<small style="color:#fde047;font-weight:700">🔥 Kombo ${ps.streak}x</small>` : ''}
+          </div>
+
+          <div class="duel-side right">
+            ${guardianImg(isl.id, 'portrait-medallion')}
+            <div style="flex:1;min-width:0">
+              <b>${isl.guardianName}</b>
+              <div class="hp-bar"><div class="hp-fill" style="width:${ps.mode === 'mission' ? gPct : 100}%"></div><div class="hp-txt">${ps.mode === 'mission' ? `HP ${ps.guardianHP}/5` : `Skor ${ps.score}`}</div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" style="display:grid;gap:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <b style="color:#543211">${ps.mode === 'mission' ? `Soal ${ps.idx + 1} dari 5` : `Soal #${ps.answeredCount + 1}`}</b>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="gbtn gbtn-sm gbtn-wood" onclick="openCalcModal()">🧮 Kalkulator</button>
+              ${canSpyglass ? `<button class="gbtn gbtn-sm gbtn-gold" onclick="useSpyglass()">🔭 Hapus 2 Salah</button>` : ''}
+              ${canFormula ? `<button class="gbtn gbtn-sm" onclick="toggleFormulaHint()">📒 ${ps.showFormula ? 'Tutup Rumus' : 'Intip Rumus'}</button>` : ''}
+              ${ps.mode === 'practice' ? `<button class="gbtn gbtn-sm gbtn-green" onclick="finishPlay()">Selesai & Rapor</button>` : ''}
+            </div>
+          </div>
+
+          ${ps.showFormula ? `<div style="padding:10px 12px;border-radius:10px;background:#fef3c7;border:2px solid #f59e0b;font-size:0.9rem"><b>📒 Catatan Rumus:</b> ${formatMathHTML(isl.formulaTip)}</div>` : ''}
+
+          <div class="q-box">${formatMathHTML(q.text)}</div>
+          <div class="opts-grid">${optsHtml}</div>
+
+          ${ps.answered ? `
+            <div class="explain-box ${ps.selected !== q.correct ? 'wrong' : ''}">
+              <b style="color:${ps.selected === q.correct ? '#15803d' : '#b91c1c'}">${ps.selected === q.correct ? '✅ Benar!' : '❌ Kurang Tepat!'}</b>
+              <p style="margin-top:3px">${formatMathHTML(q.explanation)}</p>
+            </div>
+            <div style="display:flex;justify-content:flex-end">
+              <button class="gbtn gbtn-gold" onclick="advancePlay()">
+                ${ps.mode === 'mission' && ps.idx >= 4 ? '📓 Lihat Hasil & Pembahasan' : 'Soal Berikutnya →'}
+              </button>
+            </div>` : ''}
+        </div>
+      </div>
+    </div>`;
+}
+
+function useSpyglass() {
+  if (playState.spyglassUsed || playState.answered) return;
+  const q = playState.questions[playState.idx];
+  const wrongs = q.options.map((_, i) => i).filter(i => i !== q.correct);
+  playState.eliminated = shuffle(wrongs).slice(0, 2);
+  playState.spyglassUsed = true;
+  audio.play('coin');
+  renderPlay();
+}
+function toggleFormulaHint() { playState.showFormula = !playState.showFormula; audio.play('click'); renderPlay(); }
+
+function answerQuestion(idx) {
+  if (playState.answered) return;
+  playState.answered = true;
+  playState.selected = idx;
+  playState.answeredCount++;
+
+  const q = playState.questions[playState.idx];
+  const ok = idx === q.correct;
+  state.totalAnswered++;
+  playState.reviewLog.push({ text: q.text, chosen: q.options[idx], correct: q.options[q.correct], ok, explanation: q.explanation });
+
+  if (ok) {
+    state.totalCorrect++;
+    playState.score++;
+    playState.streak++;
+    state.currentStreak++;
+    if (state.currentStreak > state.bestStreak) state.bestStreak = state.currentStreak;
+    playState.guardianHP = Math.max(0, playState.guardianHP - 1);
+    playState.coinsEarned += 40 + (playState.streak >= 3 ? 20 : 0);
+    audio.play('correct');
+    createConfetti(16);
+    if (state.totalCorrect === 1) state.unlockBadge('first-step');
+    if (playState.streak >= 5 || state.currentStreak >= 5) state.unlockBadge('streak-5');
+  } else {
+    playState.streak = 0;
+    state.currentStreak = 0;
+    if (playState.mode !== 'practice') playState.playerHP = Math.max(0, playState.playerHP - 1);
+    audio.play('wrong');
+  }
+  state.save('Misi / Tantangan');
+  renderPlay();
+}
+
+function advancePlay() {
+  audio.play('click');
+  if (playState.mode === 'mission') {
+    playState.idx++;
+    if (playState.idx >= playState.questions.length) return finishPlay();
+  } else {
+    playState.questions.push(window.generateQuestion(playState.islandId));
+    playState.idx++;
+  }
+  playState.answered = false;
+  playState.selected = -1;
+  playState.eliminated = [];
+  renderPlay();
+}
+
+function finishPlay() {
+  clearTimers();
+  const ps = playState;
+  const total = Math.max(1, ps.reviewLog.length);
+  const score = ps.score;
+  let passed = true, stars = 0;
+
+  if (ps.mode === 'mission') {
+    passed = score >= 3;
+    stars = score === 5 ? 3 : (score === 4 ? 2 : (score === 3 ? 1 : 0));
+    if (passed) {
+      state.setStageStars(ps.islandId, ps.stage, stars);
+      if (score === 5) state.unlockBadge('perfect-mission');
+      if (islands.filter(i => state.getCompletedStages(i.id) > 0).length >= 4) state.unlockBadge('all-islands');
+    }
+  } else if (ps.mode === 'blitz') {
+    if (score > state.blitzBest) state.blitzBest = score;
+    if (score >= 8) state.unlockBadge('blitz-master');
+  }
+
+  const finalCoins = ps.coinsEarned + (passed && state.hasItem('compass-brass') ? 10 : 0);
+  state.addCoins(finalCoins);
+  const review = [...ps.reviewLog];
+  playState.active = false;
+
+  navigate('results', { islandId: ps.islandId, mode: ps.mode, stage: ps.stage, score, total, passed, stars, coinsEarned: finalCoins, review });
+}
+
+// ── PAGE: Results & Review ────────────────────────────────────────
+function renderResults() {
+  const p = pageParams;
+  const isl = islands.find(x => x.id === p.islandId) || islands[0];
+  if (p.passed) { audio.play('victory'); createConfetti(40); }
+
+  const starsHtml = p.mode === 'mission'
+    ? `<div style="font-size:2.4rem;letter-spacing:6px">${[1, 2, 3].map(i => `<span style="color:${i <= p.stars ? '#f59e0b' : '#cbd5e1'}">★</span>`).join('')}</div>` : '';
+
+  const reviewHtml = (p.review || []).map((r, i) => `
+    <div class="review-item ${r.ok ? 'ok' : 'bad'}">
+      <div style="font-weight:700">${i + 1}. ${formatMathHTML(r.text)}</div>
+      <div style="font-size:0.88rem;margin-top:4px">Jawabanmu: <b style="color:${r.ok ? '#15803d' : '#b91c1c'}">${formatMathHTML(r.chosen)}</b> ${!r.ok ? `· Seharusnya: <b style="color:#15803d">${formatMathHTML(r.correct)}</b>` : ''}</div>
+      <div style="font-size:0.86rem;color:var(--ink-soft);margin-top:3px">💡 ${formatMathHTML(r.explanation)}</div>
+    </div>`).join('');
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="panel" style="max-width:740px;margin:0 auto;text-align:center;display:grid;gap:12px">
+        <h1 style="font-family:var(--f-display);font-size:2rem;color:#543211">
+          ${p.mode === 'mission' ? (p.passed ? `Stempel ${isl.islandName} Diraih!` : 'Misi Belum Berhasil') : 'Ringkasan Sesi Selesai!'}
+        </h1>
+        ${starsHtml}
+        <div style="font-size:1.12rem;font-weight:700">Benar: ${p.score}/${p.total} soal · Koin Diperoleh: 🪙 +${p.coinsEarned}</div>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          <button class="gbtn gbtn-gold" onclick="navigate('hub',{islandId:'${p.islandId}'})">🗺️ Kembali ke Peta</button>
+          <button class="gbtn" onclick="openIslandLab('${p.islandId}')">🔬 Cek Lab Peraga</button>
+        </div>
+        <div style="border-top:2px solid #dec394;padding-top:12px">
+          <h3 style="font-family:var(--f-display);color:#543211;text-align:left;margin-bottom:8px">📝 Pembahasan Jawaban</h3>
+          <div class="review-list">${reviewHtml || '<p>Belum ada soal yang dijawab.</p>'}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ── PAGE: Shop (Perlengkapan, Kostum & Pet Pendamping) ───────────
+function renderShop() {
+  const cards = shopItems.map(item => {
+    const owned = state.hasItem(item.id);
+    const canBuy = !owned && state.coins >= item.price;
+    const isCosmetic = !!item.slot;
+    const equipped = isCosmetic && state.isEquipped(item.slot, item.id);
+    let actionHtml = '';
+    if (!owned) {
+      actionHtml = `
+        <button class="gbtn gbtn-sm gbtn-full ${canBuy ? 'gbtn-gold' : 'gbtn-wood'}"
+          onclick="${canBuy ? `buyGear('${item.id}',${item.price})` : ''}" ${canBuy ? '' : 'disabled'}>
+          ${canBuy ? 'Beli Item' : `Kurang ${item.price - state.coins} 🪙`}
+        </button>`;
+    } else if (isCosmetic) {
+      actionHtml = `
+        <button class="gbtn gbtn-sm gbtn-full ${equipped ? 'gbtn-green' : 'gbtn-gold'}"
+          onclick="toggleEquipGear('${item.slot}','${item.id}')">
+          ${equipped ? '✅ Dipakai (Lepas)' : '👕 Pakai Sekarang'}
+        </button>`;
+    } else {
+      actionHtml = `<span style="padding:7px;border-radius:8px;background:#dcfce7;color:#15803d;font-weight:700">✅ Aktif di Ekspedisi</span>`;
+    }
+
+    return `
+      <div class="panel tight shop-card">
+        <span style="font-size:0.75rem;font-weight:700;text-transform:uppercase;color:#0f766e">${item.rarity}${isCosmetic ? ` · ${item.slot.toUpperCase()}` : ''}</span>
+        <div style="font-size:2.4rem">${item.icon}</div>
+        <b style="font-size:1.06rem;color:#543211">${item.name}</b>
+        <p style="font-size:0.85rem;color:var(--ink-soft);flex:1">${item.description}</p>
+        <b style="color:#b45309">🪙 ${item.price} Koin</b>
+        ${actionHtml}
+      </div>`;
+  }).join('');
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <h1 class="gh white" style="font-size:clamp(1.7rem,4vw,2.3rem);margin-bottom:14px">🎒 Toko Perlengkapan, Kostum &amp; Pet</h1>
+      <div class="shop-grid">${cards}</div>
+    </div>`;
+}
+
+function buyGear(id, price) {
+  if (state.coins < price || state.hasItem(id)) return;
+  state.coins -= price;
+  state.buyItem(id);
+  audio.play('coin');
+  createConfetti(18);
+  renderShop();
+}
+
+function toggleEquipGear(slot, id) {
+  state.toggleEquip(slot, id);
+  audio.play('click');
+  renderShop();
+}
+
+// ── PAGE: Leaderboard & Podium Juara Kelas ────────────────────────
+let leaderboardCache = [];
+
+async function renderLeaderboard() {
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="panel" style="text-align:center;padding:20px">
+        <h2 class="gh wood" style="font-size:1.75rem">🏆 Memuat Papan Peringkat Kelas…</h2>
+      </div>
+    </div>`;
+
+  try {
+    const data = await mqApi.getLeaderboard();
+    if (data && data.ok) leaderboardCache = data.leaderboard || [];
+  } catch {
+    const offline = Object.values(JSON.parse(localStorage.getItem('mq_offline_users') || '{}'))
+      .filter(u => u.progress && u.progress.role !== 'teacher')
+      .map(u => {
+        const p = u.progress;
+        const stars = Object.values(p.islandStars || {}).reduce((s, o) => s + Object.values(o).reduce((a, b) => a + b, 0), 0);
+        const cor = p.totalCorrect || 0;
+        const ans = p.totalAnswered || 0;
+        const streak = p.bestStreak || 0;
+        return {
+          usernameKey: (p.name || '').toLowerCase(),
+          name: p.name || 'Siswa',
+          stars,
+          totalCorrect: cor,
+          accuracy: ans > 0 ? Math.round((cor / ans) * 100) : 0,
+          bestStreak: streak,
+          coins: p.coins || 0,
+          equipped: p.equipped || {},
+          score: stars * 100 + cor * 15 + streak * 10
+        };
+      });
+    offline.sort((a, b) => b.score - a.score);
+    leaderboardCache = offline;
+  }
+
+  if (currentPage !== 'leaderboard') return;
+  const rows = leaderboardCache;
+  const top3 = rows.slice(0, 3);
+  const podiumOrder = [top3[1], top3[0], top3[2]]; // Silver, Gold Center, Bronze
+  const rankMeta = [
+    { pos: '#2', cls: 'silver', medal: '🥈' },
+    { pos: '#1', cls: 'gold', medal: '🥇' },
+    { pos: '#3', cls: 'bronze', medal: '🥉' }
+  ];
+  const petIconOf = eq => {
+    if (!eq || !eq.pet) return '';
+    return (shopItems.find(x => x.id === eq.pet) || {}).icon || '';
+  };
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div style="display:grid;gap:14px">
+        <div class="panel" style="text-align:center;display:grid;gap:12px">
+          <h1 class="gh wood" style="font-size:clamp(1.65rem,3.8vw,2.2rem)">🏆 Papan Peringkat &amp; Podium Juara</h1>
+          <p style="font-size:0.9rem;color:var(--ink-soft)">Skor Peringkat dihitung dari Total Bintang Pulau, Jawaban Benar, dan Kombo Terbaik!</p>
+
+          ${top3.length ? `
+            <div class="podium-row">
+              ${podiumOrder.map((r, i) => {
+                if (!r) return '<div></div>';
+                const rm = rankMeta[i];
+                const pet = petIconOf(r.equipped);
+                const isMe = r.usernameKey === state.name.toLowerCase();
+                return `
+                  <div class="podium-col ${rm.cls}">
+                    <div style="position:relative;display:inline-block">
+                      <img class="portrait-medallion" style="width:${i === 1 ? 82 : 66}px;height:${i === 1 ? 82 : 66}px" src="assets/explorer-hero.jpg" alt="${esc(r.name)}">
+                      ${pet ? `<span style="position:absolute;right:-6px;bottom:-4px;font-size:1.35rem;filter:drop-shadow(0 2px 3px rgba(0,0,0,0.4))">${pet}</span>` : ''}
+                    </div>
+                    <b style="color:#543211;font-size:1rem">${rm.medal} ${esc(r.name)}${isMe ? ' (Anda)' : ''}</b>
+                    <div class="podium-step ${rm.cls} tnum">
+                      <span>${rm.pos}</span>
+                      <small>${r.score} pts · ⭐${r.stars}</small>
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>` : '<p style="color:var(--ink-soft)">Belum ada siswa tercatat. Mulai selesaikan misi untuk menempati Podium #1!</p>'}
+        </div>
+
+        <div class="panel teacher-table-wrap">
+          <h3 style="font-family:var(--f-display);color:#543211;margin-bottom:8px">📋 Daftar Peringkat Lengkap (${rows.length} Siswa)</h3>
+          <table class="teacher-table">
+            <thead>
+              <tr><th>Peringkat</th><th>Nama Penjelajah</th><th>Pet / Aksesori</th><th>Bintang</th><th>Benar (Akurasi)</th><th>Koin</th><th>Skor</th></tr>
+            </thead>
+            <tbody>
+              ${rows.map((r, idx) => {
+                const isMe = r.usernameKey === state.name.toLowerCase();
+                const pet = petIconOf(r.equipped);
+                const hat = r.equipped?.hat ? '🤠' : '';
+                return `
+                  <tr style="${isMe ? 'background:#fef3c7;font-weight:700' : ''}">
+                    <td class="tnum"><b>#${idx + 1}</b></td>
+                    <td>${esc(r.name)} ${isMe ? '<span class="badge-pill" style="font-size:0.72rem;padding:1px 6px">Anda</span>' : ''}</td>
+                    <td>${hat} ${pet || '—'}</td>
+                    <td class="tnum">⭐ ${r.stars}</td>
+                    <td class="tnum">${r.totalCorrect} (${r.accuracy}%)</td>
+                    <td class="tnum">🪙 ${r.coins}</td>
+                    <td class="tnum"><b style="color:#0f5f7d">${r.score}</b></td>
+                  </tr>`;
+              }).join('') || '<tr><td colspan="7" style="text-align:center">Belum ada data peringkat siswa.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ── PAGE: Rapor ───────────────────────────────────────────────────
+function renderRapor() {
+  const acc = state.totalAnswered > 0 ? Math.round((state.totalCorrect / state.totalAnswered) * 100) : 0;
+  const unlockedCount = badgeDefs.filter(b => state.hasBadge(b.id)).length;
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="rapor-grid">
+        <div class="panel" style="text-align:center;display:grid;justify-items:center;gap:8px">
+          ${explorerImg('portrait-card')}
+          <h2 style="font-family:var(--f-display);color:#543211">${esc(state.name)}</h2>
+          <b style="color:#0d9488">${state.role === 'teacher' ? 'Akun Guru' : state.rank.name}</b>
+          <small style="color:var(--ink-soft)">Total Koin: 🪙 ${state.coins}</small>
+          <button class="gbtn gbtn-red gbtn-sm gbtn-full" style="margin-top:6px" onclick="doLogout()">🚪 Keluar Akun</button>
+        </div>
+
+        <div style="display:grid;gap:14px">
+          <div class="panel">
+            <h3 style="font-family:var(--f-display);color:#543211;margin-bottom:10px">📊 Statistik Belajar</h3>
+            <div class="stat-tiles">
+              <div class="stat-tile"><b class="tnum">${acc}%</b><span>Akurasi</span></div>
+              <div class="stat-tile"><b class="tnum">${state.totalCorrect}</b><span>Jawaban Benar</span></div>
+              <div class="stat-tile"><b class="tnum">${state.bestStreak}x</b><span>Kombo Terbaik</span></div>
+              <div class="stat-tile"><b class="tnum">${state.getTotalStars()}</b><span>Total Bintang</span></div>
+              <div class="stat-tile"><b class="tnum">${(state.escapeCleared || []).length}/3</b><span>Brankas Dibuka</span></div>
+              <div class="stat-tile"><b class="tnum">${state.marketServed || 0}</b><span>Pelanggan Pasar</span></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3 style="font-family:var(--f-display);color:#543211">🏅 Lencana (${unlockedCount}/${badgeDefs.length})</h3>
+            <div class="badge-grid">
+              ${badgeDefs.map(b => `
+                <div class="badge-tile ${state.hasBadge(b.id) ? '' : 'locked'}">
+                  <div style="font-size:1.9rem">${b.icon}</div>
+                  <b>${b.name}</b>
+                  <div style="font-size:0.78rem;color:var(--ink-soft)">${b.description}</div>
+                </div>`).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ── Boot & Asset Preloader ────────────────────────────────────────
+function runPreloader() {
+  const bar = $('#loadBar');
+  const pct = $('#loadPct');
+  const loader = $('#loader');
+  const assets = [
+    'assets/bg-ocean.jpg', 'assets/bg-lab.jpg', 'assets/bg-arena.jpg',
+    'assets/map-archipelago.jpg', 'assets/map-archipelago-2.jpg', 'assets/ui-panel.png',
+    'assets/btn-gold.png', 'assets/btn-blue.png', 'assets/btn-green.png',
+    'assets/btn-red.png', 'assets/btn-wood.png', 'assets/btn-round.png',
+    'assets/explorer-hero.jpg', 'assets/guardian-bulat.jpg',
+    'assets/guardian-pecahan.jpg', 'assets/guardian-himpunan.jpg', 'assets/guardian-aljabar.jpg',
+    'assets/guardian-plsv.jpg', 'assets/guardian-pythagoras.jpg', 'assets/guardian-statistika.jpg',
+    'assets/guardian-peluang.jpg', 'assets/guardian-aritmetika.jpg',
+    'assets/fighter-hero.png', 'assets/fighter-bulat.png', 'assets/fighter-himpunan.png', 'assets/fighter-aljabar.png',
+    'assets/openworld-plaza.jpg', 'assets/mode-escape.jpg', 'assets/mode-market.jpg', 'assets/mode-builder.jpg'
+  ];
+
+  let loaded = 0;
+  let finished = false;
+  const finishLoad = () => {
+    if (finished) return;
+    finished = true;
+    setTimeout(() => {
+      loader?.classList.add('done');
+      setTimeout(() => playOpening3D(), 120);
+    }, 150);
+  };
+
+  const step = () => {
+    loaded++;
+    const p = Math.min(100, Math.round((loaded / assets.length) * 100));
+    if (bar) bar.style.width = `${p}%`;
+    if (pct) pct.textContent = `${p}%`;
+    if (loaded >= assets.length) finishLoad();
+  };
+
+  assets.forEach(src => {
+    const img = new Image();
+    img.onload = step;
+    img.onerror = step;
+    img.src = src;
+  });
+
+  setTimeout(() => {
+    if (bar) bar.style.width = '100%';
+    if (pct) pct.textContent = '100%';
+    finishLoad();
+  }, 2400);
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  createParticles();
+  audio.tryStartBgm('adventure');
+  if (typeof refreshClassBank === 'function') refreshClassBank();
+  runPreloader();
+  if (state.name) navigate('lobby');
+  else navigate('login');
+});
+
+document.addEventListener('keydown', e => {
+  const tag = document.activeElement?.tagName;
+  if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.altKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
+    toggleSound();
+  }
+});
