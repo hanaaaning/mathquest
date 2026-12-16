@@ -63,10 +63,8 @@ function resetSnakes(modeOrBool = snakesState.mode) {
     winner: null
   };
   if (mode === 'pvp') {
-    const defRc = ((typeof worldState !== 'undefined' && worldState.roomCode) || state.classCode || 'UMUM').toUpperCase();
-    snakesPvp.roomCode = (snakesPvp.roomCode || defRc || 'UMUM').toUpperCase();
     snakesPvp.error = '';
-    startSnakesPvpPolling();
+    if (snakesPvp.roomCode || snakesPvp.myDuel) startSnakesPvpPolling();
   }
   if (typeof render === 'function') render();
 }
@@ -214,32 +212,37 @@ function renderSnakesLadders() {
   let sideBody = '';
   if (isPvp && !pvpInMatch) {
     const others = (snakesPvp.openDuels || []).filter(d => d.p1Key !== myKey);
+    const activeCode = snakesPvp.roomCode || '';
     sideBody = `
       <div style="display:grid;gap:8px;padding:10px;border-radius:10px;background:#fff8eb;border:2px solid #d4b483">
         <b style="color:#543211;font-size:0.9rem">🏠 Meja Duel 1v1 Siswa vs Siswa</b>
         <form style="display:flex;gap:6px" onsubmit="event.preventDefault();refreshSnakesPvpState($('#slPvpRoomInput')?.value)">
-          <input class="input-journal" id="slPvpRoomInput" maxlength="12" value="${esc(snakesPvp.roomCode)}"
-            placeholder="Kode Meja / Kelas (Cth: VII-3)" style="padding:7px 9px;font-size:0.84rem;text-transform:uppercase">
+          <input class="input-journal" id="slPvpRoomInput" maxlength="12" autocomplete="off" value="${esc(activeCode)}"
+            placeholder="Ketik Kode Meja (mis. UT-482)" style="padding:7px 9px;font-size:0.84rem;text-transform:uppercase">
           <button class="gbtn gbtn-gold gbtn-sm" type="submit">🔍 Cari</button>
         </form>
         ${snakesPvp.error ? `<div style="color:#b91c1c;font-weight:700;font-size:0.82rem">${esc(snakesPvp.error)}</div>` : ''}
         ${md && md.status === 'waiting' ? `
           <div style="padding:10px;border-radius:9px;background:#fef3c7;border:2px solid #d97706;display:grid;gap:6px;text-align:center;font-size:0.84rem">
-            <b>⏳ Menunggu teman bergabung di Meja ${esc(md.roomCode)}…</b>
+            <b>⏳ Menunggu teman bergabung…</b>
+            <div style="font-size:0.95rem;color:#991b1b">Kode Meja: <b>${esc(md.roomCode)}</b></div>
+            <div style="font-size:0.76rem;color:#78350f">Bagikan kode ini agar temanmu mengetiknya di kolom Cari lalu klik Gabung!</div>
             <button class="gbtn gbtn-red gbtn-sm" onclick="cancelOrLeaveSnakesPvp()">❌ Batalkan Meja</button>
           </div>` : `
           <button class="gbtn gbtn-green gbtn-sm gbtn-full" onclick="createSnakesPvpTable()">🎲 Buat Meja Ular Tangga 1v1</button>`}
       </div>
       <div style="display:grid;gap:6px;max-height:210px;overflow-y:auto">
-        <b style="color:#543211;font-size:0.85rem">📋 Meja Terbuka di ${esc(snakesPvp.roomCode)} (${others.length})</b>
-        ${others.map(d => {
-          const pet = petIconFromEq(d.p1Equipped);
-          return `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:9px;background:#fffdf7;border:1.5px solid #dec394">
-              <div style="font-size:0.84rem"><b>🎲 ${esc(d.p1Name)} ${pet}</b><div style="font-size:0.75rem;color:var(--ink-soft)">Papan 100 Petak · 1v1</div></div>
-              <button class="gbtn gbtn-gold gbtn-sm" onclick="acceptSnakesPvpTable('${esc(d.id)}')">⚔️ Gabung!</button>
-            </div>`;
-        }).join('') || '<p style="font-size:0.82rem;color:var(--ink-soft)">Belum ada teman membuat meja di kode ini. Klik Buat Meja lalu suruh temanmu klik Gabung!</p>'}
+        <b style="color:#543211;font-size:0.85rem">📋 ${activeCode ? `Meja Terbuka di ${esc(activeCode)} (${others.length})` : 'Daftar Meja Duel 1v1'}</b>
+        ${activeCode
+          ? (others.map(d => {
+              const pet = petIconFromEq(d.p1Equipped);
+              return `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:9px;background:#fffdf7;border:1.5px solid #dec394">
+                  <div style="font-size:0.84rem"><b>🎲 ${esc(d.p1Name)} ${pet}</b><div style="font-size:0.75rem;color:var(--ink-soft)">Papan 100 Petak · 1v1</div></div>
+                  <button class="gbtn gbtn-gold gbtn-sm" onclick="acceptSnakesPvpTable('${esc(d.id)}')">⚔️ Gabung!</button>
+                </div>`;
+            }).join('') || '<p style="font-size:0.82rem;color:var(--ink-soft)">Belum ada meja terbuka di kode ini. Klik <b>Buat Meja</b> atau masukkan kode dari temanmu!</p>')
+          : '<p style="font-size:0.82rem;color:var(--ink-soft)">Belum ada kode meja aktif. Ketik kode meja dari teman lalu klik <b>Cari</b>, atau klik <b>Buat Meja</b> untuk membuat kode meja baru!</p>'}
       </div>`;
   } else {
     const isMyPvpTurn = pvpInMatch && md.status === 'active' && md.turn === mySlot && !md.pendingEvent && !snakesPvp.clashReplay;
@@ -1020,7 +1023,18 @@ function applySnakesPvpSnapshot(md, forceRender = false) {
 }
 
 async function refreshSnakesPvpState(explicitCode = '') {
-  const rc = (explicitCode || snakesPvp.roomCode || 'UMUM').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'UMUM';
+  const hasExplicit = typeof explicitCode === 'string' && explicitCode.trim().length > 0;
+  const typed = (hasExplicit ? explicitCode : (snakesPvp.roomCode || '')).trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  if (!typed) {
+    snakesPvp.roomCode = '';
+    snakesPvp.openDuels = [];
+    if ($('#slPvpRoomInput') !== null && !snakesPvp.myDuel) {
+      snakesPvp.error = 'Masukkan Kode Meja terlebih dahulu atau klik Buat Meja!';
+      if (currentPage === 'snakes') renderSnakesLadders();
+    }
+    return;
+  }
+  const rc = typed;
   snakesPvp.roomCode = rc;
   try {
     const data = await mqApi.snakesState(rc, state.name);
@@ -1048,7 +1062,8 @@ async function refreshSnakesPvpState(explicitCode = '') {
 
 async function createSnakesPvpTable() {
   const inp = $('#slPvpRoomInput');
-  const rc = (inp?.value || snakesPvp.roomCode || 'UMUM').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'UMUM';
+  const rawCode = (inp?.value || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  const rc = rawCode || `UT-${Math.floor(100 + Math.random() * 900)}`;
   snakesPvp.roomCode = rc;
   snakesPvp.error = '';
   const qs = Array.from({ length: 36 }, () => window.generateQuestion(rand(islands).id));
@@ -1154,14 +1169,16 @@ async function submitSnakesPvpClashAnswer(idx) {
 async function cancelOrLeaveSnakesPvp() {
   const md = snakesPvp.myDuel;
   snakesPvp.myDuel = null;
+  snakesPvp.roomCode = '';
+  snakesPvp.openDuels = [];
   snakesPvp.clashReplay = null;
   snakesPvp.lastRollSeq = 0;
   snakesPvp.lastClashSeq = 0;
+  snakesPvp.error = '';
   stopDuelCanvas();
   if (md && md.id) {
     try { await mqApi.snakesCancel({ duelId: md.id }); } catch {}
   }
-  refreshSnakesPvpState(snakesPvp.roomCode);
   renderSnakesLadders();
 }
 

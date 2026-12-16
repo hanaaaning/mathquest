@@ -812,6 +812,19 @@ let builderLoading = false;
 let builderSearchCode = '';
 let builderError = '';
 let builderSuccess = '';
+const BUILDER_TOPIC_NAMES = {
+  all: 'Campuran 9 Bab',
+  'bilangan-bulat': 'Bilangan Bulat',
+  pecahan: 'Pecahan',
+  himpunan: 'Himpunan',
+  aljabar: 'Aljabar',
+  'persamaan-linear': 'PLSV & PtLSV',
+  pythagoras: 'Pythagoras',
+  statistika: 'Statistika',
+  peluang: 'Peluang',
+  aritmetika: 'Skala & Niaga'
+};
+
 let builderConfirmDelete = '';
 let builderScoreViewCode = '';
 let builderPlaySession = null;
@@ -874,7 +887,14 @@ async function openBuilderPage(tab = 'play', presetTopic = '') {
   if (builderTab === 'create' && !builderDraft.title && builderDraft.questions.every(q => !q.text)) {
     builderDraft = defaultBuilderDraft();
   }
-  if (presetTopic && topicNames[presetTopic]) builderDraft.topic = presetTopic;
+  if (presetTopic && BUILDER_TOPIC_NAMES[presetTopic]) {
+    builderDraft = defaultBuilderDraft();
+    builderDraft.topic = presetTopic;
+    if (state.role === 'teacher') {
+      builderDraft.title = `Remedial ${BUILDER_TOPIC_NAMES[presetTopic]}`;
+      builderDraft.inClassBank = true;
+    }
+  }
   navigate('builder');
   await refreshClassBank();
   builderLoading = false;
@@ -1160,18 +1180,7 @@ function renderQuizBuilder() {
   }
 
   const isCreate = builderTab === 'create';
-  const topicNames = {
-    all: 'Campuran 9 Bab',
-    'bilangan-bulat': 'Bilangan Bulat',
-    pecahan: 'Pecahan',
-    himpunan: 'Himpunan',
-    aljabar: 'Aljabar',
-    'persamaan-linear': 'PLSV & PtLSV',
-    pythagoras: 'Pythagoras',
-    statistika: 'Statistika',
-    peluang: 'Peluang',
-    aritmetika: 'Skala & Niaga'
-  };
+  const topicNames = BUILDER_TOPIC_NAMES;
   const myKey = state.name.toLowerCase();
 
   app().innerHTML = `

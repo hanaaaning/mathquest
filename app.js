@@ -1004,8 +1004,11 @@ function doLogout() {
   if (typeof broadcastWorldLeave === 'function') broadcastWorldLeave();
   if (typeof worldState !== 'undefined') { worldState.joined = false; worldState.roomCode = ''; }
   if (typeof stopSnakesTimers === 'function') stopSnakesTimers();
-  if (typeof snakesPvp !== 'undefined') { snakesPvp.myDuel = null; snakesPvp.openDuels = []; snakesPvp.roomCode = ''; }
-  if (typeof pvpState !== 'undefined') { pvpState.myDuel = null; pvpState.openDuels = []; }
+  if (typeof snakesPvp !== 'undefined') {
+    if (snakesPvp.myDuel?.id) mqApi.snakesCancel?.({ duelId: snakesPvp.myDuel.id }).catch(() => {});
+    Object.assign(snakesPvp, { roomCode: '', openDuels: [], myDuel: null, lastRollSeq: 0, lastClashSeq: 0, lastTreasureSeq: 0, rewardedId: '', clashReplay: null, error: '' });
+  }
+  if (typeof pvpState !== 'undefined') { pvpState.myDuel = null; pvpState.openDuels = []; pvpState.roomCode = ''; }
   state.clearSession();
   resetAuthForms();
   audio.play('click');
@@ -2066,6 +2069,7 @@ function selectIsland(id) {
   renderHub();
 }
 function openIslandLab(id) { activeLabId = id; state.markLabVisited(id); audio.play('click'); navigate('lab', { islandId: id }); }
+function openIsland(id) { return openIslandLab(id); }
 
 // ── PAGE: Interactive Math Labs ───────────────────────────────────
 function renderLab() {
@@ -3686,6 +3690,9 @@ function runPreloader() {
 document.addEventListener('DOMContentLoaded', () => {
   // Setiap kali web di-refresh, bersihkan sesi lokal & semua input agar selalu mulai ulang dari layar login bersih.
   resetAuthForms();
+  if (typeof snakesPvp !== 'undefined') {
+    Object.assign(snakesPvp, { roomCode: '', openDuels: [], myDuel: null, lastRollSeq: 0, lastClashSeq: 0, lastTreasureSeq: 0, rewardedId: '', clashReplay: null, error: '' });
+  }
   state.load();
   createParticles();
   audio.tryStartBgm('adventure');
@@ -3696,6 +3703,18 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 window.addEventListener('pagehide', () => {
+  try {
+    if (typeof snakesPvp !== 'undefined' && snakesPvp.myDuel?.id && snakesPvp.myDuel.status === 'waiting') {
+      if (window.mqApi?.isFirebaseReady?.()) {
+        window.mqApi.snakesCancel?.({ duelId: snakesPvp.myDuel.id });
+      } else if (navigator.sendBeacon) {
+        navigator.sendBeacon(
+          '/api/snakes/cancel',
+          new Blob([JSON.stringify({ duelId: snakesPvp.myDuel.id })], { type: 'application/json' })
+        );
+      }
+    }
+  } catch {}
   if (!state.name) return;
   try {
     if (window.mqApi?.isFirebaseReady?.()) {
