@@ -298,13 +298,14 @@ function renderEscapeRoom() {
       <div class="escape-grid">
         <!-- Left: Visual Vault & 4 Brass Combination Dials -->
         <section class="panel" style="display:grid;gap:12px">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+            <div style="display:grid;gap:6px">
               <h2 class="gh wood" style="font-size:1.55rem">🔐 ${esc(es.caseCfg.title)}</h2>
               <small style="color:var(--ink-soft);font-weight:600">Percobaan: <b class="tnum">${es.attempts}/${es.maxAttempts}</b></small>
             </div>
-            <div style="display:flex;gap:6px">
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
               <button class="gbtn gbtn-wood gbtn-sm" onclick="openCalcModal()">🧮 Kalkulator</button>
+              <button class="gbtn gbtn-wood gbtn-sm" onclick="openScratchpadModal('Escape Room')">✏️ Kertas Hitung</button>
               <button class="gbtn gbtn-red gbtn-sm" onclick="escapeState.active=false;renderEscapeRoom()">↩️ Pilih Kasus</button>
             </div>
           </div>
@@ -863,7 +864,7 @@ async function refreshClassBank() {
   return false;
 }
 
-async function openBuilderPage(tab = 'play') {
+async function openBuilderPage(tab = 'play', presetTopic = '') {
   builderTab = tab === 'create' ? 'create' : 'play';
   builderPlaySession = null;
   builderLoading = true;
@@ -873,6 +874,7 @@ async function openBuilderPage(tab = 'play') {
   if (builderTab === 'create' && !builderDraft.title && builderDraft.questions.every(q => !q.text)) {
     builderDraft = defaultBuilderDraft();
   }
+  if (presetTopic && topicNames[presetTopic]) builderDraft.topic = presetTopic;
   navigate('builder');
   await refreshClassBank();
   builderLoading = false;
@@ -1022,6 +1024,7 @@ async function answerCustomQuiz(optIdx) {
   const q = ps.quiz.questions[ps.idx];
   const ok = optIdx === Number(q.correct);
   state.totalAnswered++;
+  state.recordTopicAnswer(q.topic || ps.quiz.topic, ok);
   if (ok) {
     state.totalCorrect++;
     ps.score++;
@@ -1118,8 +1121,10 @@ function renderQuizBuilder() {
               <b>📝 ${esc(ps.quiz.title)}</b>
               <div style="font-size:0.84rem;color:#d2edf5">Kode ${esc(ps.quiz.quizCode)} · Oleh ${esc(ps.quiz.authorName)}</div>
             </div>
-            <div style="display:flex;gap:8px;align-items:center">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <span class="badge-pill tnum">Soal ${ps.idx + 1}/${total}</span>
+              <button class="gbtn gbtn-wood gbtn-sm" onclick="openCalcModal()">🧮</button>
+              <button class="gbtn gbtn-wood gbtn-sm" onclick="openScratchpadModal('Kuis Kustom')">✏️ Hitung</button>
               <button class="gbtn gbtn-red gbtn-sm" onclick="builderPlaySession=null;renderQuizBuilder()">↩️ Keluar</button>
             </div>
           </div>

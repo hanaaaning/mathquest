@@ -95,10 +95,40 @@
   const cleanCode = raw => String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
   const nowSec = () => Date.now() / 1000;
 
+  const parseCodeSet = raw => {
+    const arr = Array.isArray(raw) ? raw : String(raw || '').split(',');
+    return new Set(arr.map(cleanCode).filter(Boolean));
+  };
+
+  function normalizeClassEntries(prog, fallbackCc = '') {
+    const rawList = (prog && Array.isArray(prog.classCodes)) ? prog.classCodes : [];
+    const seen = new Set();
+    const entries = [];
+    rawList.forEach(item => {
+      const code = cleanCode(typeof item === 'string' ? item : item && item.code);
+      if (!code || seen.has(code)) return;
+      seen.add(code);
+      const label = String((item && item.label) || `Kelas ${entries.length + 1}`).trim().slice(0, 24) || `Kelas ${entries.length + 1}`;
+      entries.push({ code, label });
+    });
+    const fb = cleanCode(fallbackCc);
+    if (fb && !seen.has(fb)) entries.unshift({ code: fb, label: 'Kelas Utama' });
+    return entries;
+  }
+
   async function findTeacherByClassCode(cc) {
-    if (!cc || !fbDb) return null;
-    const snap = await fbDb.collection('mq_users').where('classCode', '==', cc).get();
+    const target = cleanCode(cc);
+    if (!target || !fbDb) return null;
     let found = null;
+    try {
+      const s1 = await fbDb.collection('mq_users').where('ownedClassCodes', 'array-contains', target).get();
+      s1.forEach(doc => {
+        const d = doc.data();
+        if (d && d.role === 'teacher') found = d;
+      });
+    } catch {}
+    if (found) return found;
+    const snap = await fbDb.collection('mq_users').where('classCode', '==', target).get();
     snap.forEach(doc => {
       const d = doc.data();
       if (d && d.role === 'teacher') found = d;
@@ -237,18 +267,22 @@
         }
         const initProg = {
           name: cleanName, avatar: avatar || 'penjelajah', role: targetRole, classCode: effCc,
-          coins: 0, totalCorrect: 0, totalAnswered: 0,
+          classCodes: targetRole === 'teacher' && effCc ? [{ code: effCc, label: 'Kelas Utama' }] : [],
+          coins: 0, totalCorrect: 0, totalAnswered: 0, topicStats: {}, modesPlayed: {},
           labsVisited: [], islandStars: {}, inventory: [],
           equipped: { hat: '', cape: '', pet: '' },
           badges: [], currentStreak: 0, bestStreak: 0, blitzBest: 0,
           escapeCleared: [], marketServed: 0, marketBest: 0, customCleared: []
         };
-        await ref.set({
+        const docPayload = {
           usernameKey: key, displayName: cleanName, pinHash: pHash,
           role: targetRole, avatar: avatar || 'penjelajah', classCode: effCc,
-          progress: initProg, lastActivity: 'Lobby', updatedAt: ts
-        });
-        return { ok: true, user: { usernameKey: key, name: cleanName, role: targetRole, avatar: avatar || 'penjelajah', classCode: effCc, progress: initProg } };
+          progress: initProg, lastActivity: 'Lobby', updatedAt: ts,
+          isOnline: true, lastSeenAt: ts
+        };
+        if (targetRole === 'teacher' && effCc) docPayload.ownedClassCodes = [effCc];
+        await ref.set(docPayload);
+        return { ok: true, user: { usernameKey: key, name: cleanName, role: targetRole, avatar: avatar || 'penjelajah', classCode: effCc, classCodes: initProg.classCodes, progress: initProg } };
       }
 
       if (!snap.exists) return { ok: false, error: "Akun belum terdaftar. Pilih 'Daftar Baru' terlebih dahulu." };
@@ -256,8 +290,11 @@
       if (u.pinHash !== pHash) return { ok: false, error: 'PIN / Password salah.' };
       const resolvedRole = targetRole === 'teacher' ? 'teacher' : (u.role || 'student');
       let effCc = cleanCode(u.classCode || (u.progress && u.progress.classCode) || '');
+      let classEntries = [];
       if (resolvedRole === 'teacher') {
         if (!effCc) effCc = reqCc.length >= 3 ? reqCc : await genTeacherClassCode(u.displayName || cleanName);
+        classEntries = normalizeClassEntries(u.progress || {}, effCc);
+        if (!effCc && classEntries.length) effCc = classEntries[0].code;
       } else if (reqCc) {
         if (!(await findTeacherByClassCode(reqCc))) {
           return { ok: false, error: `Kode Kelas Guru '${reqCc}' tidak ditemukan! Kosongkan untuk memakai kelas sebelumnya.` };
@@ -265,8 +302,32 @@
         effCc = reqCc;
       }
       const prog = Object.assign({}, u.progress || {}, { name: u.displayName || cleanName, role: resolvedRole, classCode: effCc });
-      await ref.update({ role: resolvedRole, classCode: effCc, progress: prog }).catch(() => {});
-      return { ok: true, user: { usernameKey: key, name: u.displayName || cleanName, role: resolvedRole, avatar: u.avatar || 'penjelajah', classCode: effCc, progress: prog } };
+      if (resolvedRole === 'teacher') prog.classCodes = classEntries;
+      const loginUpd = { role: resolvedRole, classCode: effCc, progress: prog, isOnline: true, lastSeenAt: ts };
+      if (resolvedRole === 'teacher') loginUpd.ownedClassCodes = classEntries.map(e => e.code);
+      await ref.update(loginUpd).catch(() => {});
+      return { ok: true, user: { usernameKey: key, name: u.displayName || cleanName, role: resolvedRole, avatar: u.avatar || 'penjelajah', classCode: effCc, classCodes: classEntries, progress: prog } };
+    },
+
+    async pingPresence({ name, activity, online = true }) {
+      const cleanName = String(name || '').trim();
+      if (!cleanName) return { ok: false };
+      if (!fbReady) {
+        return (await apiJson('/api/presence', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: cleanName, activity, online })
+        })).data;
+      }
+      const key = cleanName.toLowerCase();
+      const ts = Math.floor(Date.now() / 1000);
+      const upd = { isOnline: !!online, lastSeenAt: online ? ts : 0 };
+      if (online && activity) {
+        upd.lastActivity = String(activity).slice(0, 60);
+        upd.updatedAt = ts;
+      }
+      await fbDb.collection('mq_users').doc(key).set(upd, { merge: true }).catch(() => {});
+      return { ok: true };
     },
 
     async saveProgress({ name, progress, activity, roomCode }) {
@@ -280,14 +341,20 @@
         })).data;
       }
       const key = cleanName.toLowerCase();
+      const ts = Math.floor(Date.now() / 1000);
       const saveCc = cleanCode(progress && progress.classCode);
       const upd = {
         progress: progress || {},
         avatar: (progress && progress.avatar) || 'penjelajah',
         lastActivity: String(activity || 'Lobby').slice(0, 60),
-        updatedAt: Math.floor(Date.now() / 1000)
+        updatedAt: ts,
+        isOnline: true,
+        lastSeenAt: ts
       };
       if (saveCc) upd.classCode = saveCc;
+      if (progress && progress.role === 'teacher' && Array.isArray(progress.classCodes)) {
+        upd.ownedClassCodes = normalizeClassEntries(progress, saveCc).map(e => e.code);
+      }
       await fbDb.collection('mq_users').doc(key).set(upd, { merge: true });
 
       const rc = cleanCode(roomCode);
@@ -306,9 +373,10 @@
     },
 
     async getLeaderboard(classCode = '') {
-      const cc = cleanCode(classCode);
+      const ccSet = parseCodeSet(classCode);
+      const ccParam = [...ccSet].join(',');
       if (!fbReady) {
-        const q = cc ? `?classCode=${encodeURIComponent(cc)}` : '';
+        const q = ccParam ? `?classCode=${encodeURIComponent(ccParam)}` : '';
         return (await apiJson(`/api/leaderboard${q}`)).data;
       }
       const qs = await fbDb.collection('mq_users').where('role', '==', 'student').get();
@@ -316,7 +384,7 @@
       qs.forEach(doc => {
         const d = doc.data();
         const dCc = cleanCode(d.classCode || (d.progress && d.progress.classCode) || '');
-        if (cc && dCc !== cc) return;
+        if (ccSet.size && !ccSet.has(dCc)) return;
         const p = d.progress || {};
         const stars = calcStars(p);
         const cor = Number(p.totalCorrect || 0);
@@ -337,9 +405,10 @@
     },
 
     async getStudents(classCode = '') {
-      const cc = cleanCode(classCode);
+      const ccSet = parseCodeSet(classCode);
+      const ccParam = [...ccSet].join(',');
       if (!fbReady) {
-        const q = cc ? `?classCode=${encodeURIComponent(cc)}` : '';
+        const q = ccParam ? `?classCode=${encodeURIComponent(ccParam)}` : '';
         return (await apiJson(`/api/students${q}`)).data;
       }
       const [uSnap, rSnap] = await Promise.all([
@@ -351,23 +420,28 @@
         const active = prunePlayersMap((doc.data() || {}).players);
         Object.keys(active).forEach(k => onlineKeys.add(k));
       });
+      const nowTs = Math.floor(Date.now() / 1000);
       const students = [];
       uSnap.forEach(doc => {
         const d = doc.data();
+        const uKey = d.usernameKey || doc.id;
         const dCc = cleanCode(d.classCode || (d.progress && d.progress.classCode) || '');
-        if (cc && dCc !== cc) return;
+        if (ccSet.size && !ccSet.has(dCc)) return;
+        const lastPing = Number(d.lastSeenAt || 0);
+        const isOnline = onlineKeys.has(uKey) || (d.isOnline === true && lastPing > 0 && (nowTs - lastPing) <= 90);
         students.push({
-          usernameKey: d.usernameKey || doc.id,
+          usernameKey: uKey,
           name: d.displayName || doc.id,
           avatar: d.avatar || 'penjelajah',
           classCode: dCc,
           progress: d.progress || {},
           lastActivity: d.lastActivity || 'Lobby',
           updatedAt: Number(d.updatedAt || 0),
-          online: onlineKeys.has(d.usernameKey || doc.id)
+          lastSeenAt: lastPing || Number(d.updatedAt || 0),
+          online: isOnline
         });
       });
-      students.sort((a, b) => b.updatedAt - a.updatedAt);
+      students.sort((a, b) => (Number(b.online) - Number(a.online)) || (b.updatedAt - a.updatedAt));
       return { ok: true, students };
     },
 
@@ -376,11 +450,28 @@
       const hostKey = String(hostName || '').trim().toLowerCase();
       const snap = await fbDb.collection('mq_rooms').get();
       const rooms = [];
+      const autoCleaned = [];
+      const jobs = [];
+      const now = nowSec();
+      const STALE_ROOM_AGE_SEC = 86400; // 24 jam
       snap.forEach(doc => {
         const d = doc.data();
         if (hostKey && String(d.hostName || '').trim().toLowerCase() !== hostKey) return;
         const active = prunePlayersMap(d.players);
+        const activeCount = Object.keys(active).length;
         const sc = Object.values(active).filter(p => p.role !== 'teacher').length;
+        const playerTimes = Object.values(d.players || {}).map(p => Number((p && p.lastSeen) || 0));
+        const lastActive = Math.max(Number(d.createdAt || 0), Number(d.quiz?.startedAt || 0), ...playerTimes);
+        if (activeCount === 0 && lastActive > 0 && (now - lastActive) > STALE_ROOM_AGE_SEC) {
+          autoCleaned.push(doc.id);
+          jobs.push(doc.ref.delete().catch(() => {}));
+          jobs.push(
+            fbDb.collection('mq_duels').where('roomCode', '==', doc.id).get()
+              .then(ds => Promise.all(ds.docs.map(dd => dd.ref.delete().catch(() => {}))))
+              .catch(() => {})
+          );
+          return;
+        }
         rooms.push({
           roomCode: doc.id,
           hostName: d.hostName || 'Guru',
@@ -390,8 +481,9 @@
           createdAt: Number(d.createdAt || 0)
         });
       });
+      if (jobs.length) await Promise.all(jobs);
       rooms.sort((a, b) => b.createdAt - a.createdAt);
-      return { ok: true, rooms: rooms.slice(0, 20) };
+      return { ok: true, rooms: rooms.slice(0, 20), autoCleaned };
     },
 
     async worldCreateRoom({ roomCode, name, role, avatar, progress }) {
@@ -879,6 +971,58 @@
       return { ok: true, classCode: cc };
     },
 
+    async teacherManageClass({ action, name, classCode, label }) {
+      const key = String(name || '').trim().toLowerCase();
+      const cc = cleanCode(classCode);
+      const lbl = String(label || '').trim().slice(0, 24);
+      if (!key) return { ok: false, error: 'Nama akun guru tidak ditemukan.' };
+      if (!fbReady) {
+        return (await apiJson('/api/teacher/classes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, name, classCode: cc, label: lbl })
+        })).data;
+      }
+      const ref = fbDb.collection('mq_users').doc(key);
+      const snap = await ref.get();
+      if (!snap.exists || snap.data().role !== 'teacher') return { ok: false, error: 'Khusus akun Guru.' };
+      const u = snap.data();
+      let entries = normalizeClassEntries(u.progress || {}, u.classCode);
+      let activeCc = cleanCode(u.classCode || (entries[0] && entries[0].code) || '');
+
+      if (action === 'add') {
+        if (entries.length >= 15) return { ok: false, error: 'Maksimal 15 kelas per akun Guru.' };
+        let newCode = cc;
+        if (newCode) {
+          if (newCode.length < 3) return { ok: false, error: 'Kode Kelas minimal 3 karakter.' };
+          if (entries.some(e => e.code === newCode) || (await findTeacherByClassCode(newCode))) {
+            return { ok: false, error: `Kode Kelas '${newCode}' sudah terpakai.` };
+          }
+        } else {
+          newCode = await genTeacherClassCode(lbl || u.displayName || name);
+        }
+        entries.push({ code: newCode, label: lbl || `Kelas ${entries.length + 1}` });
+        activeCc = newCode;
+      } else if (action === 'select') {
+        if (!entries.some(e => e.code === cc)) return { ok: false, error: 'Kode Kelas tidak dimiliki akun ini.' };
+        activeCc = cc;
+      } else if (action === 'rename') {
+        if (lbl.length < 2) return { ok: false, error: 'Nama kelas minimal 2 karakter.' };
+        entries = entries.map(e => (e.code === cc ? { code: e.code, label: lbl } : e));
+      } else if (action === 'delete') {
+        if (entries.length <= 1) return { ok: false, error: 'Minimal harus ada 1 kelas aktif.' };
+        entries = entries.filter(e => e.code !== cc);
+        if (activeCc === cc) activeCc = entries[0]?.code || '';
+      } else {
+        return { ok: false, error: 'Aksi kelas tidak dikenal.' };
+      }
+
+      const ownedClassCodes = entries.map(e => e.code);
+      const prog = Object.assign({}, u.progress || {}, { classCode: activeCc, classCodes: entries });
+      await ref.update({ classCode: activeCc, ownedClassCodes, progress: prog });
+      return { ok: true, classCode: activeCc, classCodes: entries };
+    },
+
     async deleteUser({ targetKey, requesterName, requesterRole, requesterPin, requesterClassCode }) {
       const tKey = String(targetKey || '').trim().toLowerCase();
       const rKey = String(requesterName || '').trim().toLowerCase();
@@ -903,9 +1047,15 @@
         const uDoc = await fbDb.collection('mq_users').doc(rKey).get();
         if (!uDoc.exists || uDoc.data().role !== 'teacher') return { ok: false, error: 'Akses ditolak.' };
         if (tData.role !== 'student') return { ok: false, error: 'Guru hanya dapat menghapus akun siswa.' };
-        const teacherCc = cleanCode(uDoc.data().classCode || requesterClassCode);
+        const ud = uDoc.data();
+        const allowedCodes = new Set([
+          cleanCode(ud.classCode),
+          cleanCode(requesterClassCode),
+          ...(Array.isArray(ud.ownedClassCodes) ? ud.ownedClassCodes.map(cleanCode) : []),
+          ...normalizeClassEntries(ud.progress || {}, ud.classCode).map(e => e.code)
+        ].filter(Boolean));
         const studentCc = cleanCode(tData.classCode || (tData.progress && tData.progress.classCode) || '');
-        if (teacherCc && studentCc !== teacherCc) return { ok: false, error: 'Siswa bukan anggota kelas Anda.' };
+        if (allowedCodes.size && !allowedCodes.has(studentCc)) return { ok: false, error: 'Siswa bukan anggota kelas Anda.' };
       } else {
         return { ok: false, error: 'Tidak diizinkan menghapus akun lain.' };
       }

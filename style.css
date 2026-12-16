@@ -698,19 +698,19 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
 .sl-overlay-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .sl-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 3px;
   width: 100%;
   position: relative;
   z-index: 1;
 }
 .sl-cell {
   min-width: 0;
-  aspect-ratio: 1 / 0.94;
-  padding: 4px 5px;
-  border-radius: 8px;
+  aspect-ratio: 1 / 1;
+  padding: 2px 3px;
+  border-radius: 6px;
   background: #fffdf7;
-  border: 2px solid #c9a66b;
+  border: 1.5px solid #c9a66b;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -720,27 +720,38 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
 .sl-cell.is-ladder { background: #dcfce7; border-color: #16a34a; }
 .sl-cell.is-snake { background: #fee2e2; border-color: #dc2626; }
 .sl-cell.is-goal { background: #fef3c7; border-color: #d97706; }
+.sl-cell.is-duel { background: linear-gradient(135deg, #ffedd5, #fee2e2); border-color: #ea580c; }
 .sl-cell.is-step { background: #fef08a; border-color: #eab308; box-shadow: inset 0 0 10px rgba(234, 179, 8, 0.55); }
-.sl-num { font-family: var(--f-display); font-size: 0.9rem; color: #543211; position: relative; z-index: 2; }
-.sl-tag { font-size: 0.7rem; font-weight: 700; color: #0f3f59; position: relative; z-index: 2; }
+.sl-duel-stage {
+  width: 100%;
+  aspect-ratio: 800 / 265;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 2.5px solid #8a5624;
+  background: #091d2b;
+  position: relative;
+}
+.sl-duel-stage canvas { width: 100%; height: 100%; display: block; }
+.sl-num { font-family: var(--f-display); font-size: 0.72rem; line-height: 1; color: #543211; position: relative; z-index: 2; }
+.sl-tag { font-size: 0.54rem; line-height: 1.05; font-weight: 800; color: #0f3f59; position: relative; z-index: 2; white-space: nowrap; }
 .sl-tokens {
   position: absolute;
   inset: 0;
   display: flex;
-  gap: 5px;
+  gap: 2px;
   justify-content: center;
   align-items: center;
   pointer-events: none;
   z-index: 6;
 }
 .sl-tok {
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-size: 1rem;
-  border: 2.5px solid #fff;
+  font-size: 0.82rem;
+  border: 2px solid #fff;
   position: relative;
   box-shadow: 0 3px 0 rgba(0, 0, 0, 0.35), 0 0 0 2px #1e293b;
   transition: transform 0.16s ease;
@@ -757,12 +768,12 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
 .sl-tok::after {
   content: attr(data-lbl);
   position: absolute;
-  bottom: -11px;
+  bottom: -10px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 0 5px;
+  padding: 0 4px;
   border-radius: 4px;
-  font-size: 0.56rem;
+  font-size: 0.48rem;
   font-weight: 800;
   line-height: 1.25;
   white-space: nowrap;
@@ -781,8 +792,86 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
 .sl-side { display: grid; gap: 12px; }
 .sl-status-box { padding: 10px 12px; border-radius: 10px; background: #fffdf7; border: 2px solid #c9a66b; display: grid; gap: 4px; }
 .sl-dice-area { display: grid; justify-items: center; gap: 10px; }
-.sl-dice { font-size: 4rem; line-height: 1; filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.25)); }
-.sl-dice.spin { animation: bob 0.25s linear infinite; }
+
+/* ── Real 3D Perspective Cube Dice ───────────────────────────────── */
+.dice3d-scene {
+  width: 98px;
+  height: 94px;
+  perspective: 460px;
+  display: grid;
+  place-items: center;
+  position: relative;
+}
+.dice3d-shadow {
+  position: absolute;
+  bottom: 4px;
+  width: 60px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(15, 23, 42, 0.42) 0%, transparent 72%);
+  transition: transform 0.25s ease, opacity 0.25s ease;
+}
+.dice3d-scene.rolling .dice3d-shadow {
+  animation: diceShadowPulse 0.45s ease-in-out infinite alternate;
+}
+@keyframes diceShadowPulse {
+  0% { transform: scale(1); opacity: 0.85; }
+  100% { transform: scale(0.62); opacity: 0.35; }
+}
+.dice3d-tilt {
+  transform-style: preserve-3d;
+  transform: rotateX(-15deg) rotateY(18deg);
+}
+.dice3d-cube {
+  --sz: 31px;
+  width: 62px;
+  height: 62px;
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 0.56s cubic-bezier(0.22, 1.18, 0.36, 1);
+}
+.dice3d-cube.rolling {
+  animation: dice3dTumble 0.88s linear infinite;
+}
+@keyframes dice3dTumble {
+  0%   { transform: translateY(0) rotateX(0deg) rotateY(0deg) rotateZ(0deg); }
+  25%  { transform: translateY(-20px) rotateX(190deg) rotateY(140deg) rotateZ(90deg); }
+  50%  { transform: translateY(-4px) rotateX(380deg) rotateY(290deg) rotateZ(180deg); }
+  75%  { transform: translateY(-16px) rotateX(560deg) rotateY(430deg) rotateZ(270deg); }
+  100% { transform: translateY(0) rotateX(720deg) rotateY(540deg) rotateZ(360deg); }
+}
+.dice3d-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  border: 2px solid #d6c5a3;
+  background: linear-gradient(145deg, #ffffff 0%, #faf2e1 58%, #e9d9b9 100%);
+  box-shadow: inset 0 2px 5px rgba(255, 255, 255, 0.95), inset 0 -4px 7px rgba(148, 98, 43, 0.22);
+  backface-visibility: hidden;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  padding: 9px;
+  place-items: center;
+}
+.dice3d-face.f1 { transform: rotateY(0deg) translateZ(var(--sz)); }
+.dice3d-face.f6 { transform: rotateY(180deg) translateZ(var(--sz)); }
+.dice3d-face.f3 { transform: rotateY(90deg) translateZ(var(--sz)); }
+.dice3d-face.f4 { transform: rotateY(-90deg) translateZ(var(--sz)); }
+.dice3d-face.f2 { transform: rotateX(90deg) translateZ(var(--sz)); }
+.dice3d-face.f5 { transform: rotateX(-90deg) translateZ(var(--sz)); }
+.dice3d-pip {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, #475569, #0f172a 72%);
+  box-shadow: inset 0 1.5px 2px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.dice3d-pip.red {
+  width: 14px;
+  height: 14px;
+  background: radial-gradient(circle at 35% 32%, #ef4444, #991b1b 72%);
+}
 .sl-log { padding: 10px 12px; border-radius: 10px; background: #fffdf7; border: 2px solid #c9a66b; color: #3f2710; font-size: 0.88rem; }
 
 /* ── ARENA DUEL & KOTA KERAJAAN ──────────────────────────────────── */
@@ -1038,6 +1127,12 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   font-weight: 800;
   font-size: 0.88rem;
 }
+.badge-pill.warn {
+  background: linear-gradient(180deg, #fee2e2 0%, #fecaca 100%);
+  border-color: #dc2626;
+  box-shadow: 0 2px 0 #991b1b, inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  color: #7f1d1d;
+}
 .ow-header-top {
   display: flex;
   justify-content: space-between;
@@ -1250,6 +1345,165 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   color: #78350f;
 }
 
+/* ── Shared Heading, Metadata & Action Spacing ───────────────────── */
+.gh { line-height: 1.18; }
+.heading-sub {
+  margin-top: 8px;
+  line-height: 1.45;
+}
+.meta-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+.meta-action-row.center {
+  justify-content: center;
+}
+.class-code-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 2px solid #fca5a5;
+  color: #7f1d1d;
+  font-weight: 800;
+  font-size: 0.88rem;
+}
+
+/* ── Scratchpad (Kertas Hitung) ──────────────────────────────────── */
+.scratch-canvas {
+  width: 100%;
+  aspect-ratio: 520 / 330;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+  border-radius: 12px;
+  border: 2.5px solid #c9a66b;
+  background-color: #fffdf7;
+  background-image:
+    linear-gradient(to right, rgba(14, 116, 144, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(14, 116, 144, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.scratch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  display: inline-block;
+}
+
+/* ── Analitik Topik & Multi-Kelas ────────────────────────────────── */
+.topic-analytics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+.topic-stat-card {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fffdf7;
+  border: 2px solid #dec394;
+  display: grid;
+  gap: 6px;
+}
+.topic-meter {
+  height: 9px;
+  border-radius: 999px;
+  background: #ece0c8;
+  overflow: hidden;
+  border: 1px solid #c9a66b;
+}
+.topic-meter i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.class-tab-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.class-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 10px;
+  border: 2px solid #d4b483;
+  background: #fffdf7;
+  color: #543211;
+  font-weight: 700;
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+.class-tab-pill.active {
+  background: #0f3f59;
+  border-color: #fde047;
+  color: #fff;
+}
+
+/* ── Print Sheet (Sertifikat & Rapor PDF) ────────────────────────── */
+#mq-print-area { display: none; }
+.print-preview-wrap {
+  background: #fffef9;
+  border: 2px solid #d97706;
+  border-radius: 12px;
+  padding: 14px;
+  max-height: 58vh;
+  overflow-y: auto;
+}
+.cert-frame {
+  border: 8px double #b45309;
+  padding: 20px 24px;
+  border-radius: 10px;
+  background: radial-gradient(circle at 50% 35%, #fffef8 0%, #fef3c7 100%);
+  color: #2c1e12;
+  text-align: center;
+  display: grid;
+  gap: 10px;
+}
+.cert-name {
+  font-family: var(--f-display);
+  font-size: 1.95rem;
+  color: #0f3f59;
+  border-bottom: 2px solid #d97706;
+  padding-bottom: 4px;
+  display: inline-block;
+  margin: 0 auto;
+}
+.cert-stamps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+  text-align: left;
+}
+.cert-stamp-cell {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1.5px solid #d4b483;
+  background: #fff;
+  font-size: 0.78rem;
+}
+@media print {
+  @page { margin: 12mm; }
+  html, body { background: #fff !important; color: #111 !important; height: auto !important; }
+  #backdrop, #loader, #intro3d, #fx-layer, #app, .modal-backdrop { display: none !important; }
+  #mq-print-area {
+    display: block !important;
+    width: 100%;
+    color: #1e293b;
+  }
+}
+
 /* ── RESPONSIVE ──────────────────────────────────────────────────── */
 @media (max-width: 920px) {
   .lobby-grid { grid-template-columns: repeat(2, 1fr); }
@@ -1282,11 +1536,12 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   .venn-grid { grid-template-columns: repeat(2, 1fr); }
   .island-disc { width: 38px; height: 38px; border-width: 2.5px; }
   .island-label { font-size: 0.68rem; padding: 1px 5px; }
-  .sl-cell { padding: 2px 3px; }
-  .sl-num { font-size: 0.72rem; }
-  .sl-tag { font-size: 0.56rem; }
-  .sl-tok { width: 22px; height: 22px; font-size: 0.78rem; border-width: 2px; }
-  .sl-tok::after { font-size: 0.48rem; bottom: -9px; }
+  .sl-grid { gap: 2px; }
+  .sl-cell { padding: 1px 2px; border-radius: 4px; border-width: 1px; }
+  .sl-num { font-size: 0.55rem; }
+  .sl-tag { font-size: 0.44rem; }
+  .sl-tok { width: 17px; height: 17px; font-size: 0.62rem; border-width: 1.5px; }
+  .sl-tok::after { font-size: 0.42rem; bottom: -8px; padding: 0 3px; }
   .duel-arena-stage { aspect-ratio: 800 / 320; max-height: none; }
   .vault-dials { gap: 6px; }
   .vault-dial { padding: 4px; }
@@ -1301,6 +1556,9 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   .stat-5col .num-btn { width: 22px; height: 22px; font-size: 0.85rem; }
   .stat-pills-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .stat-pill { padding: 7px 6px; }
+  .meta-action-row { gap: 6px 8px; margin-top: 8px; }
+  .class-code-pill { padding: 4px 10px; font-size: 0.82rem; }
+  .cert-stamps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 440px) {
   .avatar-picker { grid-template-columns: repeat(2, 1fr); }

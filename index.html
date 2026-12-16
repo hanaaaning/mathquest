@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Lilita+One&display=swap">
-  <link rel="stylesheet" href="style.css?v=26">
+  <link rel="stylesheet" href="style.css?v=34">
 </head>
 <body data-scene="ocean">
   <!-- Full-Screen AI Illustrated Scene Backdrop -->
@@ -28,16 +28,15 @@
     </div>
   </div>
 
-  <!-- Video Opening Petualangan Sinematik (dengan Voice-Over Bahasa Indonesia) -->
+  <!-- Video Opening Petualangan Sinematik (diputar dari tombol Panduan ?) -->
   <section id="intro3d" hidden aria-label="Video Opening Petualangan Koboi">
-    <video id="introVideo" src="assets/opening.mp4" poster="assets/bg-ocean.jpg" playsinline preload="metadata"></video>
+    <video id="introVideo" src="assets/opening.mp4" poster="assets/bg-ocean.jpg" playsinline preload="none"></video>
     <div class="intro3d-hud">
       <div class="intro3d-top">
         <span class="gh" id="introActBadge" style="font-size:clamp(1.2rem,3vw,1.85rem)">KISAH PETUALANGAN ANGKA</span>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;pointer-events:auto">
           <button class="gbtn gbtn-green gbtn-sm" id="unmuteVideoBtn" hidden onclick="unmuteIntroVideo()">🔊 Aktifkan Suara</button>
-          <button class="gbtn gbtn-wood gbtn-sm" id="fastIntroBtn" onclick="enableFastSkipIntro()" title="Jangan putar video otomatis saat buka web jika internet lambat">⚡ Mode Cepat</button>
-          <button class="gbtn gbtn-gold gbtn-sm" id="skipIntroBtn" onclick="closeOpening3D()">Lewati →</button>
+          <button class="gbtn gbtn-gold gbtn-sm" id="skipIntroBtn" onclick="closeOpening3D()">✕ Tutup Video</button>
         </div>
       </div>
       <div style="display:grid;gap:8px;max-width:680px;width:100%;margin:0 auto">
@@ -57,12 +56,12 @@
 
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-  <script src="firebase-config.js?v=26"></script>
-  <script src="firebase-sync.js?v=26"></script>
-  <script src="data.js?v=26"></script>
-  <script src="opening3d.js?v=26"></script>
-  <script src="games.js?v=26"></script>
-  <script src="modes.js?v=26"></script>
-  <script src="app.js?v=26"></script>
+  <script src="firebase-config.js?v=34"></script>
+  <script src="firebase-sync.js?v=34"></script>
+  <script src="data.js?v=34"></script>
+  <script src="opening3d.js?v=34"></script>
+  <script src="games.js?v=34"></script>
+  <script src="modes.js?v=34"></script>
+  <script src="app.js?v=34"></script>
 </body>
 </html>

@@ -246,10 +246,13 @@ class ExpeditionState {
       name: '',
       role: 'student',
       classCode: '',
+      classCodes: [],
       avatar: 'penjelajah',
       coins: 0,
       totalCorrect: 0,
       totalAnswered: 0,
+      topicStats: {},
+      modesPlayed: {},
       labsVisited: [],
       islandStars: {},
       inventory: [],
@@ -263,6 +266,35 @@ class ExpeditionState {
       marketBest: 0,
       customCleared: []
     };
+  }
+  getClassEntries() {
+    const raw = Array.isArray(this.classCodes) ? this.classCodes : [];
+    const seen = new Set();
+    const out = [];
+    raw.forEach(item => {
+      const code = String((typeof item === 'string' ? item : item && item.code) || '').trim().toUpperCase();
+      if (!code || seen.has(code)) return;
+      seen.add(code);
+      const label = String((item && item.label) || `Kelas ${out.length + 1}`).trim() || `Kelas ${out.length + 1}`;
+      out.push({ code, label });
+    });
+    const cur = String(this.classCode || '').trim().toUpperCase();
+    if (cur && !seen.has(cur)) out.unshift({ code: cur, label: 'Kelas Utama' });
+    return out;
+  }
+  getOwnedCodes() { return this.getClassEntries().map(e => e.code); }
+  recordTopicAnswer(topicId, isOk) {
+    if (!islands.some(i => i.id === topicId)) return;
+    if (!this.topicStats || typeof this.topicStats !== 'object') this.topicStats = {};
+    const cur = this.topicStats[topicId] || { answered: 0, correct: 0 };
+    cur.answered = Number(cur.answered || 0) + 1;
+    if (isOk) cur.correct = Number(cur.correct || 0) + 1;
+    this.topicStats[topicId] = cur;
+  }
+  recordModePlay(modeKey, delta = 1) {
+    if (!modeKey) return;
+    if (!this.modesPlayed || typeof this.modesPlayed !== 'object') this.modesPlayed = {};
+    this.modesPlayed[modeKey] = Number(this.modesPlayed[modeKey] || 0) + delta;
   }
   load() {
     try {
@@ -527,7 +559,37 @@ function clearTimers() {
   if (typeof stopMarketTimers === 'function') stopMarketTimers();
 }
 
+let lastPresenceSentMs = 0;
+let presenceIv = null;
+
+function sendPresenceHeartbeat(force = false, explicitActivity = '') {
+  if (!state.name) return;
+  const now = Date.now();
+  if (!force && now - lastPresenceSentMs < 15000) return;
+  lastPresenceSentMs = now;
+  const act = explicitActivity || pageLabel(currentPage);
+  mqApi.pingPresence?.({ name: state.name, activity: act, online: true }).catch(() => {});
+}
+
+function startPresenceLoop() {
+  if (presenceIv) clearInterval(presenceIv);
+  presenceIv = setInterval(() => {
+    if (state.name && !document.hidden) sendPresenceHeartbeat(false);
+  }, 25000);
+}
+
+function formatLastSeen(tsSec) {
+  const n = Number(tsSec || 0);
+  if (!n) return '-';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - n);
+  if (diff < 60) return 'Baru saja';
+  if (diff < 3600) return `${Math.floor(diff / 60)} mnt lalu`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} jam lalu`;
+  return new Date(n * 1000).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+}
+
 function navigate(page, params = {}) {
+  const prevPage = currentPage;
   clearTimers();
   document.activeElement?.blur?.();
   currentPage = page;
@@ -540,7 +602,11 @@ function navigate(page, params = {}) {
     activeLabId = params.islandId;
   }
   if (state.name && page !== 'login') {
+    if (prevPage !== page && ['snakes', 'duel', 'town', 'escape', 'market', 'builder'].includes(page)) {
+      state.recordModePlay(page);
+    }
     state.save(pageLabel(page));
+    sendPresenceHeartbeat(true, pageLabel(page));
   }
   const host = app();
   if (host) {
@@ -576,15 +642,14 @@ function openHelpModal() {
         <button class="gbtn gbtn-red gbtn-round" onclick="closeHelpModal()">×</button>
       </div>
       <ol style="padding-left:20px;display:grid;gap:7px;font-size:0.93rem">
-        <li><strong>Animasi Kartun Pembuka Koboi:</strong> Diputar otomatis saat web dibuka dan bisa dilewati kapan saja lewat <em>Lewati →</em>. Jika koneksi internet lambat, tekan <strong>⚡ Mode Cepat</strong> agar tidak otomatis memutar ulang video.</li>
-        <li><strong>Kode Kelas Guru &amp; Simpan Database:</strong> Masukkan <strong>Kode Kelas Guru</strong> agar progresmu masuk ke kelas Gurumu sendiri. Kamu bisa keluar lewat <strong>🚪 Keluar</strong> atau hapus akun lewat menu <strong>📓 Rapor</strong>.</li>
+        <li><strong>Video Kisah Petualangan Koboi 3D:</strong> Bisa diputar kapan saja lewat tombol di bawah jika ingin menonton cerita pengantar petualangan!</li>
+        <li><strong>Kode Kelas Guru &amp; Database Online:</strong> Masukkan <strong>Kode Kelas Guru</strong> (contoh: <code>VII-3</code>) agar progresmu tampil langsung di Ruang Guru. Kamu bisa keluar lewat <strong>🚪 Keluar</strong> atau hapus akun lewat menu <strong>📓 Rapor</strong>.</li>
         <li><strong>Open World &amp; Kuis Materi Akhir:</strong> Ruang tunggu interaktif bergaya game! Gerakkan karaktermu bebas sambil menunggu seluruh kelas masuk sebelum Guru memulai Kuis Materi Akhir secara serentak.</li>
-        <li><strong>Mode Belajar &amp; Bermain Lengkap:</strong> Peta Misi Pulau, 9 Lab Alat Peraga, Ular Tangga Matematika, Arena Duel <em>Shadow Fight</em>, Detektif Escape Room, Simulasi Pasar Pulau, &amp; Pembuat Kuis Kustom.</li>
+        <li><strong>Mode Belajar &amp; Bermain Lengkap:</strong> Peta Misi Pulau, 9 Lab Alat Peraga, Ular Tangga 100 Petak + Dadu 3D + Duel, Arena Duel <em>Shadow Fight</em>, Detektif Escape Room, Simulasi Pasar Pulau, &amp; Pembuat Kuis Kustom.</li>
       </ol>
-      ${typeof isFastSkipIntro === 'function' && isFastSkipIntro() ? `
-        <button class="gbtn gbtn-green gbtn-sm gbtn-full" onclick="setFastSkipIntro(false);closeHelpModal();playOpening3D(null,true)">
-          🎬 Aktifkan &amp; Putar Video Pembuka Lagi
-        </button>` : ''}
+      <button class="gbtn gbtn-green gbtn-full" onclick="closeHelpModal();playOpening3D(null,true)">
+        🎬 Putar Video Kisah Petualangan 3D
+      </button>
       <button class="gbtn gbtn-gold gbtn-full" onclick="closeHelpModal()">Siap Berpetualang!</button>
     </div>`;
   m.addEventListener('click', e => { if (e.target === m) closeHelpModal(); });
@@ -683,7 +748,7 @@ function renderLogin() {
 
         <div style="text-align:center">
           <h1 class="gh" style="font-size:clamp(2.1rem,5.4vw,3.4rem)">MathQuest: Kerajaan Angka</h1>
-          <p style="color:#eef9fc;font-weight:600;font-size:0.98rem;text-shadow:0 2px 4px rgba(0,0,0,0.4)">
+          <p class="heading-sub" style="color:#eef9fc;font-weight:600;font-size:0.98rem;text-shadow:0 2px 4px rgba(0,0,0,0.4)">
             Petualangan Matematika · 9 Lab Interaktif · Ular Tangga · Arena Duel · Open World Kuis
           </p>
         </div>
@@ -718,7 +783,7 @@ function renderLogin() {
                 🏫 Kode Kelas Guru <span style="font-weight:500;color:#64748b">(opsional, wajib agar terbaca Guru kelasmu)</span>
               </label>
               <input class="input-journal" id="class-code-input" type="text" maxlength="12"
-                placeholder="Contoh: SARI-42 (kosongkan jika mandiri)" value="${esc(authUI.classCode)}"
+                placeholder="Contoh: VII-3 (kosongkan jika mandiri)" value="${esc(authUI.classCode)}"
                 style="text-transform:uppercase;letter-spacing:0.06em"
                 oninput="authUI.classCode=this.value.toUpperCase()">
             </div>
@@ -742,11 +807,8 @@ function renderLogin() {
           </form>
         </div>
 
-        <div class="panel tight" style="max-width:640px;width:100%;text-align:center;font-size:0.88rem;color:#5f4e3c;display:grid;gap:4px">
-          <div>💡 ${tip}</div>
-          <small style="color:${mqApi.isFirebaseReady() ? '#15803d' : '#94622b'};font-weight:700">
-            ${mqApi.isFirebaseReady() ? '🔥 Tersambung ke Database Firebase Cloud (Siap Online)' : '💾 Mode Lokal / Server Python (Tempel config di firebase-config.js untuk Firebase Online)'}
-          </small>
+        <div class="panel tight" style="max-width:640px;width:100%;text-align:center;font-size:0.88rem;color:#5f4e3c">
+          💡 ${tip}
         </div>
       </div>
     </div>`;
@@ -827,7 +889,7 @@ function renderTeacherAuthModal() {
             🏫 Buat Kode Kelas Khusus Anda <span style="font-weight:500;color:#64748b">(opsional, kosongkan = otomatis)</span>
           </label>
           <input class="input-journal" id="tclass-input" type="text" maxlength="12"
-            placeholder="Contoh: SARI-7A (kosongkan = acak)" value="${esc(teacherAuthUI.classCode)}"
+            placeholder="Contoh: VII-3 (kosongkan = acak)" value="${esc(teacherAuthUI.classCode)}"
             style="text-transform:uppercase;letter-spacing:0.06em"
             oninput="teacherAuthUI.classCode=this.value.toUpperCase()">
         </div>` : ''}
@@ -851,6 +913,8 @@ async function performAuth(role, mode, name, pin, teacherCode, classCode, onErr)
     state.name = data.user.name;
     state.role = data.user.role;
     state.classCode = data.user.classCode || (data.user.progress && data.user.progress.classCode) || '';
+    if (Array.isArray(data.user.classCodes)) state.classCodes = data.user.classCodes;
+    else if (state.role === 'teacher' && state.classCode) state.classCodes = state.getClassEntries();
     state.avatar = data.user.avatar || state.avatar;
     state.saveLocalOnly();
   } catch {
@@ -865,6 +929,7 @@ async function performAuth(role, mode, name, pin, teacherCode, classCode, onErr)
       fresh.name = name;
       fresh.role = role;
       fresh.classCode = ccClean || (role === 'teacher' ? `KLS-${Math.floor(100 + Math.random() * 900)}` : '');
+      fresh.classCodes = (role === 'teacher' && fresh.classCode) ? [{ code: fresh.classCode, label: 'Kelas Utama' }] : [];
       fresh.avatar = state.avatar;
       users[key] = { pin, progress: fresh, updatedAt: Math.floor(Date.now() / 1000) };
       localStorage.setItem('mq_offline_users', JSON.stringify(users));
@@ -877,6 +942,7 @@ async function performAuth(role, mode, name, pin, teacherCode, classCode, onErr)
       state.role = role === 'teacher' ? 'teacher' : (rec.progress.role || 'student');
       if (ccClean) state.classCode = ccClean;
       else if (state.role === 'teacher' && !state.classCode) state.classCode = `KLS-${Math.floor(100 + Math.random() * 900)}`;
+      if (state.role === 'teacher' && state.classCode) state.classCodes = state.getClassEntries();
       state.saveLocalOnly();
     }
   }
@@ -899,6 +965,7 @@ async function submitAuth() {
   authUI.error = '';
   authUI.pin = '';
   if (new Date().getHours() >= 21) state.unlockBadge('night-navigator');
+  sendPresenceHeartbeat(true, 'Lobby');
   navigate('lobby');
 }
 
@@ -920,16 +987,21 @@ async function submitTeacherAuth() {
   teacherAuthUI.error = '';
   teacherAuthUI.pin = '';
   closeTeacherAuthModal();
+  sendPresenceHeartbeat(true, 'Lobby Guru');
   navigate('lobby');
 }
 
 function doLogout() {
-  const rc = typeof worldState !== 'undefined' ? worldState.roomCode : '';
-  if (state.name && rc) {
-    mqApi.worldLeave({ name: state.name, roomCode: rc }).catch(() => {});
+  const leavingName = state.name;
+  const rc = (typeof worldState !== 'undefined' && worldState.joined) ? worldState.roomCode : '';
+  if (leavingName && rc) {
+    mqApi.worldLeave({ name: leavingName, roomCode: rc }).catch(() => {});
+  }
+  if (leavingName) {
+    mqApi.pingPresence?.({ name: leavingName, activity: 'Offline', online: false }).catch(() => {});
   }
   if (typeof broadcastWorldLeave === 'function') broadcastWorldLeave();
-  if (typeof worldState !== 'undefined') worldState.roomCode = '';
+  if (typeof worldState !== 'undefined') { worldState.joined = false; worldState.roomCode = ''; }
   state.clearSession();
   authUI.mode = 'login';
   authUI.error = '';
@@ -1024,14 +1096,25 @@ function renderLobby() {
         <div class="lobby-user">
           ${explorerImg('portrait-medallion')}
           <div>
-            <h1 style="font-family:var(--f-display);font-size:clamp(1.45rem,3.4vw,2rem);color:#543211">
+            <h1 style="font-family:var(--f-display);font-size:clamp(1.45rem,3.4vw,2rem);line-height:1.15;color:#543211">
               Selamat Datang, ${esc(state.name)}! ${petIcon ? `<span title="Pet Aktif">${petIcon}</span>` : ''}
             </h1>
-            <p style="font-size:0.94rem;color:var(--ink-soft)">
-              ${state.role === 'teacher'
-                ? `Mode Pengajar · Kode Kelas Anda: <b class="tnum" style="color:#b91c1c">${esc(state.classCode || '-')}</b> <button class="gbtn gbtn-wood gbtn-sm" style="--h:24px;--cap:8px;font-size:0.72rem;padding:2px 6px" onclick="copyTeacherClassCode()">📋 Salin</button>`
-                : `Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · ⭐ <b>${state.getTotalStars()}</b> · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>`}
-            </p>
+            ${state.role === 'teacher' ? (() => {
+              const entries = state.getClassEntries();
+              const activeEntry = entries.find(e => e.code === state.classCode) || entries[0];
+              const lbl = activeEntry ? activeEntry.label : 'Kelas';
+              return `
+                <div class="meta-action-row">
+                  <span class="badge-pill">👑 Mode Pengajar</span>
+                  <span class="class-code-pill tnum">🏫 ${esc(lbl)}: <b>${esc(state.classCode || '-')}</b></span>
+                  <button class="gbtn gbtn-gold gbtn-sm" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="copyTeacherClassCode(this)">📋 Salin</button>
+                  <button class="gbtn gbtn-wood gbtn-sm" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="openManageClassesModal()">🏫 Kelas (${entries.length})</button>
+                </div>`;
+            })() : `
+              <p class="heading-sub" style="font-size:0.94rem;color:var(--ink-soft)">
+                Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · ⭐ <b>${state.getTotalStars()}</b> · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>
+              </p>
+            `}
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1061,22 +1144,137 @@ function renderLobby() {
 }
 
 let teacherConfirmDeleteKey = '';
+let teacherDashboardScope = 'active'; // 'active' | 'all'
+let classConfirmDeleteCode = '';
 
-// ── PAGE: Teacher Dashboard (Database Rekap Siswa) ────────────────
+function masteryColor(pct) {
+  if (pct === null || pct === undefined) return '#94a3b8';
+  if (pct >= 75) return '#16a34a';
+  if (pct >= 50) return '#d97706';
+  return '#dc2626';
+}
+
+function analyzeTopicsForProgress(prog) {
+  const stats = (prog && prog.topicStats) || {};
+  const starsMap = (prog && prog.islandStars) || {};
+  const visited = (prog && Array.isArray(prog.labsVisited)) ? prog.labsVisited : [];
+  const list = islands.map(isl => {
+    const st = stats[isl.id] || {};
+    const answered = Number(st.answered || 0);
+    const correct = Number(st.correct || 0);
+    const stars = Object.values(starsMap[isl.id] || {}).reduce((a, b) => a + Number(b || 0), 0);
+    const acc = answered > 0 ? Math.round((correct / answered) * 100) : null;
+    const starPct = stars > 0 ? Math.min(100, Math.round((stars / 15) * 100)) : null;
+    const masteryPct = acc !== null ? acc : starPct;
+    return {
+      id: isl.id, title: isl.title, icon: isl.icon,
+      answered, correct, stars, visited: visited.includes(isl.id), acc, masteryPct
+    };
+  });
+  const attempted = list.filter(x => x.masteryPct !== null);
+  const strongest = attempted.length
+    ? [...attempted].sort((a, b) => (b.masteryPct - a.masteryPct) || (b.answered - a.answered) || (b.stars - a.stars))[0]
+    : null;
+  const lowTopic = attempted.length
+    ? [...attempted].sort((a, b) => (a.masteryPct - b.masteryPct) || (b.answered - a.answered))[0]
+    : null;
+  const unattempted = list.filter(x => x.masteryPct === null);
+  const weakest = (lowTopic && lowTopic.masteryPct < 75)
+    ? lowTopic
+    : (unattempted[0] || (lowTopic && attempted.length > 1 && lowTopic.id !== strongest?.id ? lowTopic : null));
+  return { list, attempted, strongest, weakest, unattempted };
+}
+
+function computeClassTopicAnalytics(students) {
+  const list = islands.map(isl => {
+    let answered = 0;
+    let correct = 0;
+    let starsSum = 0;
+    let activeCount = 0;
+    students.forEach(s => {
+      const p = s.progress || {};
+      const st = (p.topicStats && p.topicStats[isl.id]) || {};
+      const a = Number(st.answered || 0);
+      const c = Number(st.correct || 0);
+      const stars = Object.values((p.islandStars && p.islandStars[isl.id]) || {}).reduce((x, y) => x + Number(y || 0), 0);
+      answered += a;
+      correct += c;
+      starsSum += stars;
+      if (a > 0 || stars > 0) activeCount++;
+    });
+    const acc = answered > 0 ? Math.round((correct / answered) * 100) : null;
+    const starEst = (students.length > 0 && starsSum > 0)
+      ? Math.min(100, Math.round((starsSum / (students.length * 15)) * 100))
+      : null;
+    const masteryPct = acc !== null ? acc : starEst;
+    return { id: isl.id, title: isl.title, icon: isl.icon, answered, correct, starsSum, activeCount, acc, masteryPct };
+  });
+  const attempted = list.filter(x => x.masteryPct !== null);
+  const strongest = attempted.length
+    ? [...attempted].sort((a, b) => (b.masteryPct - a.masteryPct) || (b.answered - a.answered))[0]
+    : null;
+  const weakest = attempted.length
+    ? [...attempted].sort((a, b) => (a.masteryPct - b.masteryPct) || (b.answered - a.answered))[0]
+    : null;
+  return { list, attempted, strongest, weakest };
+}
+
+function renderTopicCardsHtml(list, allowPracticeBtn = false) {
+  return `
+    <div class="topic-analytics-grid">
+      ${list.map(t => {
+        const pct = t.masteryPct;
+        const barColor = masteryColor(pct);
+        const detail = t.answered > 0
+          ? `${t.correct}/${t.answered} benar · ⭐ ${t.stars ?? t.starsSum ?? 0}`
+          : ((t.stars || t.starsSum) > 0 ? `⭐ ${t.stars ?? t.starsSum} bintang` : 'Belum ada latihan');
+        return `
+          <div class="topic-stat-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <b style="font-size:0.86rem;color:#543211">${t.icon} ${esc(t.title)}</b>
+              <b class="tnum" style="font-size:0.86rem;color:${barColor}">${pct !== null ? `${pct}%` : '—'}</b>
+            </div>
+            <div class="topic-meter"><i style="width:${pct ?? 0}%;background:${barColor}"></i></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:0.76rem;color:var(--ink-soft)">
+              <span>${detail}</span>
+              ${allowPracticeBtn && (pct === null || pct < 75)
+                ? `<button class="gbtn gbtn-sm gbtn-gold" style="--h:26px;--cap:8px;font-size:0.7rem" onclick="openIsland('${t.id}')">🔬 Latih</button>`
+                : ''}
+            </div>
+          </div>`;
+      }).join('')}
+    </div>`;
+}
+
+// ── PAGE: Teacher Dashboard (Database Rekap & Multi-Kelas) ─────────
 async function openTeacherDashboard() {
   teacherConfirmDeleteKey = '';
   navigate('teacher');
+  const owned = state.getOwnedCodes();
+  const filterCode = (teacherDashboardScope === 'all' && owned.length > 1)
+    ? owned.join(',')
+    : (state.classCode || '');
+
+  // Silent auto-cleanup for Open World rooms older than 24 hours
+  mqApi.worldRooms(state.name).catch(() => {});
+
   try {
-    const data = await mqApi.getStudents(state.classCode || '');
+    const data = await mqApi.getStudents(filterCode);
     if (data && data.ok) {
       teacherStudentsCache = data.students || [];
       if (currentPage === 'teacher') renderTeacherDashboard(true);
     }
   } catch {
     const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
-    const myCc = String(state.classCode || '').toUpperCase();
+    const allowedSet = new Set(
+      (teacherDashboardScope === 'all' && owned.length > 1 ? owned : [String(state.classCode || '').toUpperCase()]).filter(Boolean)
+    );
     teacherStudentsCache = Object.entries(users)
-      .filter(([, u]) => (u.progress?.role || 'student') === 'student' && (!myCc || String(u.progress?.classCode || '').toUpperCase() === myCc))
+      .filter(([, u]) => {
+        if ((u.progress?.role || 'student') !== 'student') return false;
+        if (!allowedSet.size) return true;
+        return allowedSet.has(String(u.progress?.classCode || '').toUpperCase());
+      })
       .map(([k, u]) => ({
         usernameKey: k,
         name: u.progress?.name || k,
@@ -1089,10 +1287,336 @@ async function openTeacherDashboard() {
   }
 }
 
-function copyTeacherClassCode() {
+async function selectTeacherClass(code) {
+  const cc = String(code || '').trim().toUpperCase();
+  if (!cc) return;
+  teacherDashboardScope = 'active';
+  state.classCode = cc;
+  state.saveLocalOnly();
+  try {
+    const res = await mqApi.teacherManageClass({ action: 'select', name: state.name, classCode: cc });
+    if (res && res.ok && Array.isArray(res.classCodes)) {
+      state.classCodes = res.classCodes;
+      state.saveLocalOnly();
+    }
+  } catch {}
+  audio.play('click');
+  if (currentPage === 'teacher') openTeacherDashboard();
+  else render();
+}
+
+function setTeacherDashboardScope(sc) {
+  teacherDashboardScope = sc === 'all' ? 'all' : 'active';
+  audio.play('click');
+  openTeacherDashboard();
+}
+
+function openManageClassesModal() {
+  audio.play('click');
+  classConfirmDeleteCode = '';
+  if ($('#classes-modal')) return;
+  const m = document.createElement('div');
+  m.id = 'classes-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `<div class="panel modal-card" style="max-width:540px;display:grid;gap:12px" id="classesBox"></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+  renderManageClassesContent();
+}
+
+function renderManageClassesContent(errMsg = '') {
+  const box = $('#classesBox');
+  if (!box) return;
+  const entries = state.getClassEntries();
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <h2 style="font-family:var(--f-display);color:#543211;font-size:1.42rem">🏫 Kelola Multi-Kelas Guru</h2>
+      <button class="gbtn gbtn-red gbtn-round" style="width:36px;height:36px" onclick="$('#classes-modal')?.remove()">×</button>
+    </div>
+    <p style="font-size:0.86rem;color:var(--ink-soft)">
+      Buat kode berbeda untuk tiap kelas (misal <b>7A</b>, <b>7B</b>, <b>8A</b>) agar data siswa setiap rombel tetap rapi dan terpisah.
+    </p>
+    <div style="display:grid;gap:8px;max-height:220px;overflow-y:auto">
+      ${entries.map(e => {
+        const isAct = e.code === state.classCode;
+        const isDel = classConfirmDeleteCode === e.code;
+        return `
+          <div class="ow-live-row" style="gap:8px;flex-wrap:wrap;${isAct ? 'border-color:#0ea5e9;background:#f0f9ff' : ''}">
+            <div style="min-width:0">
+              <b style="color:#0f3f59">${esc(e.label)}</b>
+              <div class="tnum" style="font-size:0.8rem;color:#b91c1c;font-weight:800">${esc(e.code)} ${isAct ? '· ✅ Aktif' : ''}</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              <button class="gbtn gbtn-gold gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="navigator.clipboard?.writeText('${esc(e.code)}').catch(()=>{});this.textContent='✅';audio.play('coin')">📋</button>
+              ${!isAct ? `<button class="gbtn gbtn-green gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="selectTeacherClass('${esc(e.code)}');$('#classes-modal')?.remove()">Pilih</button>` : ''}
+              ${entries.length > 1
+                ? (isDel
+                    ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="deleteTeacherClass('${esc(e.code)}',true)">⚠️ Yakin</button>
+                       <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="classConfirmDeleteCode='';renderManageClassesContent()">Batal</button>`
+                    : `<button class="gbtn gbtn-red gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="deleteTeacherClass('${esc(e.code)}')">🗑️</button>`)
+                : ''}
+            </div>
+          </div>`;
+      }).join('')}
+    </div>
+    <form style="border-top:2px solid #dec394;padding-top:10px;display:grid;gap:8px" onsubmit="event.preventDefault();submitTeacherClassAdd()">
+      <b style="color:#543211;font-size:0.9rem">➕ Buat Kelas Baru</b>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <input class="input-journal" id="newClassLabelInput" maxlength="24" placeholder="Nama Kelas (Contoh: Kelas VII-3)" style="font-size:0.9rem;text-align:left">
+        <input class="input-journal" id="newClassCodeInput" maxlength="12" placeholder="Kode (opsional, misal: VII-3)" style="font-size:0.9rem;text-transform:uppercase;text-align:left">
+      </div>
+      ${errMsg ? `<div style="color:#b91c1c;font-weight:700;font-size:0.84rem">${esc(errMsg)}</div>` : ''}
+      <button class="gbtn gbtn-green gbtn-full" type="submit">🏫 Tambah &amp; Aktifkan Kelas Baru</button>
+    </form>`;
+}
+
+async function submitTeacherClassAdd() {
+  const label = ($('#newClassLabelInput')?.value || '').trim();
+  const classCode = ($('#newClassCodeInput')?.value || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  if (label.length < 2) {
+    renderManageClassesContent('Masukkan Nama Kelas (minimal 2 karakter), misal: Kelas 7B.');
+    return;
+  }
+  try {
+    const res = await mqApi.teacherManageClass({ action: 'add', name: state.name, classCode, label });
+    if (!res || !res.ok) {
+      renderManageClassesContent((res && res.error) || 'Gagal membuat kelas baru.');
+      return;
+    }
+    state.classCode = res.classCode;
+    state.classCodes = res.classCodes;
+  } catch {
+    const entries = state.getClassEntries();
+    const newCode = classCode || `KLS-${Math.floor(100 + Math.random() * 900)}`;
+    if (entries.some(e => e.code === newCode)) {
+      renderManageClassesContent(`Kode '${newCode}' sudah ada di daftar kelas Anda.`);
+      return;
+    }
+    entries.push({ code: newCode, label });
+    state.classCodes = entries;
+    state.classCode = newCode;
+  }
+  teacherDashboardScope = 'active';
+  state.save('Tambah Kelas Guru');
+  audio.play('victory');
+  renderManageClassesContent();
+  if (currentPage === 'teacher') openTeacherDashboard();
+  else render();
+}
+
+async function deleteTeacherClass(code, confirmed = false) {
+  if (!confirmed && classConfirmDeleteCode !== code) {
+    classConfirmDeleteCode = code;
+    renderManageClassesContent();
+    return;
+  }
+  classConfirmDeleteCode = '';
+  try {
+    const res = await mqApi.teacherManageClass({ action: 'delete', name: state.name, classCode: code });
+    if (!res || !res.ok) {
+      renderManageClassesContent((res && res.error) || 'Gagal menghapus kelas.');
+      return;
+    }
+    state.classCode = res.classCode;
+    state.classCodes = res.classCodes;
+  } catch {
+    let entries = state.getClassEntries().filter(e => e.code !== code);
+    if (!entries.length) return;
+    state.classCodes = entries;
+    if (state.classCode === code) state.classCode = entries[0].code;
+  }
+  state.save('Hapus Kelas Guru');
+  audio.play('click');
+  renderManageClassesContent();
+  if (currentPage === 'teacher') openTeacherDashboard();
+  else render();
+}
+
+function openStudentDetailModal(usernameKey) {
+  const s = teacherStudentsCache.find(x => x.usernameKey === usernameKey);
+  if (!s) return;
+  audio.play('click');
+  $('#student-detail-modal')?.remove();
+  const p = s.progress || {};
+  const an = analyzeTopicsForProgress(p);
+  const ans = Number(p.totalAnswered || 0);
+  const cor = Number(p.totalCorrect || 0);
+  const acc = ans > 0 ? Math.round((cor / ans) * 100) : 0;
+  const stars = Object.values(p.islandStars || {}).reduce((a, o) => a + Object.values(o || {}).reduce((x, y) => x + Number(y || 0), 0), 0);
+  const labsVisited = Array.isArray(p.labsVisited) ? p.labsVisited : [];
+  const starMap = p.islandStars || {};
+  const stagesDone = Object.values(starMap).reduce((sum, o) => sum + Object.keys(o || {}).length, 0);
+  const totalStages = islands.length * 5;
+  const mp = (p.modesPlayed && typeof p.modesPlayed === 'object') ? p.modesPlayed : {};
+  const escCleared = Array.isArray(p.escapeCleared) ? p.escapeCleared : [];
+  const customCleared = Array.isArray(p.customCleared) ? p.customCleared : [];
+  const inv = Array.isArray(p.inventory) ? p.inventory : [];
+  const unlockedBadges = badgeDefs.filter(b => (p.badges || []).includes(b.id));
+  const rankName = getRankNameForCorrect(cor);
+  const caseList = typeof ESCAPE_CASES !== 'undefined'
+    ? ESCAPE_CASES
+    : [
+        { id: 'case-compass', title: 'Brankas Kompas Emas' },
+        { id: 'case-clock', title: 'Brankas Menara Waktu' },
+        { id: 'case-alchemy', title: 'Brankas Gudang Alkimia' }
+      ];
+
+  const menuChecks = [
+    {
+      icon: '🗺️', name: 'Peta Misi Pulau',
+      done: stagesDone > 0,
+      info: `${stagesDone}/${totalStages} Stage (${an.list.filter(t => t.stars > 0).length}/9 Pulau)`
+    },
+    {
+      icon: '🔬', name: 'Lab Alat Peraga (9 Materi)',
+      done: labsVisited.length === islands.length,
+      partial: labsVisited.length > 0 && labsVisited.length < islands.length,
+      info: `${labsVisited.length}/${islands.length} Lab dipelajari`
+    },
+    {
+      icon: '⚡', name: 'Mode Blitz',
+      done: Number(p.blitzBest || 0) > 0 || Number(mp.blitz || 0) > 0,
+      info: `Rekor terbaik: ${p.blitzBest || 0} soal`
+    },
+    {
+      icon: '🎲', name: 'Ular Tangga 100',
+      done: Number(mp.snakes || 0) > 0 || Number(mp.snakesWins || 0) > 0,
+      info: `${mp.snakes || 0}× main · ${mp.snakesWins || 0}× menang`
+    },
+    {
+      icon: '⚔️', name: 'Arena Duel',
+      done: Number(mp.duel || 0) > 0 || Number(mp.duelWins || 0) > 0,
+      info: `${mp.duel || 0}× masuk · ${mp.duelWins || 0}× menang`
+    },
+    {
+      icon: '🌍', name: 'Open World Kuis',
+      done: Number(mp.owQuiz || 0) > 0 || Number(mp.town || 0) > 0,
+      info: `${mp.town || 0}× masuk Plaza · ${mp.owQuiz || 0}× selesai Kuis`
+    },
+    {
+      icon: '🔐', name: 'Detektif Escape Room',
+      done: escCleared.length === caseList.length,
+      partial: escCleared.length > 0 && escCleared.length < caseList.length,
+      info: `${escCleared.length}/${caseList.length} Brankas (${caseList.map(c => `${escCleared.includes(c.id) ? '✅' : '⬜'} ${c.title.replace('Brankas ', '')}`).join(', ')})`
+    },
+    {
+      icon: '⚖️', name: 'Simulasi Pasar Pulau',
+      done: Number(p.marketServed || 0) > 0 || Number(mp.market || 0) > 0,
+      info: `${p.marketServed || 0} pelanggan · Laba terbaik 🪙 ${p.marketBest || 0}`
+    },
+    {
+      icon: '📝', name: 'Tantangan Kuis Kustom',
+      done: customCleared.length > 0 || Number(mp.builder || 0) > 0,
+      info: customCleared.length ? `${customCleared.length} kode kuis selesai` : `${mp.builder || 0}× buka menu kustom`
+    },
+    {
+      icon: '🎒', name: 'Toko & Perlengkapan',
+      done: inv.length > 0,
+      info: `${inv.length}/${shopItems.length} item dimiliki`
+    }
+  ];
+
+  const m = document.createElement('div');
+  m.id = 'student-detail-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `
+    <div class="panel modal-card" style="max-width:820px;display:grid;gap:12px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+        <div>
+          <h2 style="font-family:var(--f-display);color:#543211;font-size:1.42rem">🔍 Detail Lengkap Siswa: ${esc(s.name)}</h2>
+          <div style="font-size:0.86rem;color:var(--ink-soft);font-weight:600;margin-top:4px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <span>${s.online ? '<b style="color:#15803d">🟢 Online sekarang</b>' : `⚪ Offline (${esc(formatLastSeen(s.lastSeenAt || s.updatedAt))})`}</span>
+            <span>· Kelas: <b>${esc(s.classCode || '-')}</b></span>
+            <span>· Pangkat: <b>${esc(rankName)}</b></span>
+            <span>· Aktivitas: <b>${esc(s.lastActivity || '-')}</b></span>
+          </div>
+        </div>
+        <button class="gbtn gbtn-red gbtn-round" style="width:36px;height:36px" onclick="$('#student-detail-modal')?.remove()">×</button>
+      </div>
+
+      <div class="stat-tiles" style="grid-template-columns:repeat(auto-fit,minmax(115px,1fr))">
+        <div class="stat-tile"><b class="tnum">⭐ ${stars}/${islands.length * 15}</b><span>Total Bintang</span></div>
+        <div class="stat-tile"><b class="tnum">${acc}%</b><span>Akurasi (${cor}/${ans})</span></div>
+        <div class="stat-tile"><b class="tnum">${labsVisited.length}/${islands.length}</b><span>Lab Dipelajari</span></div>
+        <div class="stat-tile"><b class="tnum">${stagesDone}/${totalStages}</b><span>Stage Misi Lulus</span></div>
+        <div class="stat-tile"><b class="tnum">🔥 ${p.bestStreak || 0}x</b><span>Kombo Terbaik</span></div>
+        <div class="stat-tile"><b class="tnum">🪙 ${p.coins || 0}</b><span>Koin</span></div>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <span class="badge-pill">💪 Terkuat: ${an.strongest ? `${an.strongest.icon} ${esc(an.strongest.title)} (${an.strongest.masteryPct}%)` : 'Belum ada data'}</span>
+        <span class="badge-pill warn">⚠️ Perlu Penguatan: ${an.weakest ? `${an.weakest.icon} ${esc(an.weakest.title)}${an.weakest.masteryPct !== null ? ` (${an.weakest.masteryPct}%)` : ''}` : 'Semua baik'}</span>
+      </div>
+
+      <div style="display:grid;gap:6px">
+        <b style="color:#543211;font-size:0.95rem">📚 Progres Materi &amp; Misi 9 Pulau (Stage 1–5):</b>
+        <div class="teacher-table-wrap">
+          <table class="teacher-table" style="font-size:0.82rem">
+            <thead>
+              <tr>
+                <th>Materi / Pulau</th>
+                <th>Lab Peraga</th>
+                <th>Misi Stage 1–5</th>
+                <th>Latihan &amp; Akurasi</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${an.list.map(t => {
+                const stObj = starMap[t.id] || {};
+                const stageChips = [1, 2, 3, 4, 5].map(st => {
+                  const stStars = Number(stObj[st] || 0);
+                  return `<span class="tnum" style="display:inline-block;padding:1px 5px;border-radius:5px;font-size:0.72rem;font-weight:700;border:1px solid ${stStars ? '#16a34a' : '#cbd5e1'};background:${stStars ? '#dcfce7' : '#f8fafc'};color:${stStars ? '#166534' : '#64748b'}">S${st}${stStars ? `★${stStars}` : ''}</span>`;
+                }).join(' ');
+                return `
+                  <tr>
+                    <td><b>${t.icon} ${esc(t.title)}</b></td>
+                    <td>${t.visited ? '<span style="color:#15803d;font-weight:700">✅ Sudah</span>' : '<span style="color:#94a3b8">⬜ Belum</span>'}</td>
+                    <td><div style="display:flex;gap:3px;flex-wrap:wrap;align-items:center">${stageChips} <b class="tnum" style="margin-left:4px">(${t.stars}/15⭐)</b></div></td>
+                    <td class="tnum">${t.answered > 0 ? `<b style="color:${masteryColor(t.acc)}">${t.acc}%</b> (${t.correct}/${t.answered})` : '<span style="color:#94a3b8">Belum ada</span>'}</td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div style="display:grid;gap:6px">
+        <b style="color:#543211;font-size:0.95rem">🎮 Checklist Semua Menu &amp; Mode Permainan:</b>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px">
+          ${menuChecks.map(mc => `
+            <div style="padding:8px 10px;border-radius:10px;background:#fffdf7;border:2px solid ${mc.done ? '#86efac' : (mc.partial ? '#fcd34d' : '#e2d5bc')};display:grid;gap:3px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <b style="font-size:0.84rem;color:#543211">${mc.icon} ${esc(mc.name)}</b>
+                <span style="font-size:0.75rem;font-weight:800;color:${mc.done ? '#15803d' : (mc.partial ? '#b45309' : '#64748b')}">${mc.done ? '✅ Selesai' : (mc.partial ? '🔄 Sebagian' : '⬜ Belum')}</span>
+              </div>
+              <div style="font-size:0.76rem;color:var(--ink-soft)">${mc.info}</div>
+            </div>`).join('')}
+        </div>
+      </div>
+
+      <div style="padding:9px 11px;border-radius:10px;background:#fffdf7;border:2px solid #dec394;font-size:0.84rem">
+        <b>🏅 Lencana Diraih (${unlockedBadges.length}/${badgeDefs.length}):</b>
+        ${unlockedBadges.length ? unlockedBadges.map(b => `${b.icon} ${esc(b.name)}`).join(' · ') : '<span style="color:var(--ink-soft)">Belum ada lencana terbuka.</span>'}
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="gbtn gbtn-gold gbtn-sm" onclick="$('#student-detail-modal')?.remove();openPrintSheetModal('cert','${esc(s.usernameKey)}')">🏅 Cetak Sertifikat / Rapor PDF</button>
+        <button class="gbtn gbtn-wood gbtn-sm" onclick="$('#student-detail-modal')?.remove()">Tutup</button>
+      </div>
+    </div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+}
+
+function copyTeacherClassCode(btn) {
   if (!state.classCode) return;
   navigator.clipboard?.writeText(state.classCode).catch(() => {});
   audio.play('coin');
+  const target = btn || document.getElementById('teacherCopyBtn');
+  if (target) {
+    target.textContent = '✅ Tersalin!';
+    setTimeout(() => { if (document.body.contains(target)) target.textContent = '📋 Salin'; }, 1600);
+  }
 }
 
 async function teacherDeleteStudent(usernameKey, confirmed = false) {
@@ -1120,6 +1644,11 @@ async function teacherDeleteStudent(usernameKey, confirmed = false) {
 }
 
 function renderTeacherDashboard(loaded = false) {
+  const entries = state.getClassEntries();
+  const activeEntry = entries.find(e => e.code === state.classCode) || entries[0];
+  const isAllScope = teacherDashboardScope === 'all' && entries.length > 1;
+  const classAnalytics = computeClassTopicAnalytics(teacherStudentsCache);
+
   const rows = teacherStudentsCache.map(s => {
     const p = s.progress || {};
     const stars = Object.values(p.islandStars || {}).reduce((a, o) => a + Object.values(o || {}).reduce((x, y) => x + y, 0), 0);
@@ -1129,8 +1658,11 @@ function renderTeacherDashboard(loaded = false) {
     const isConfirming = teacherConfirmDeleteKey === s.usernameKey;
     return `
       <tr>
-        <td><b>${esc(s.name)}</b></td>
-        <td>${s.online ? '<span style="color:#15803d;font-weight:700">🟢 Online</span>' : '<span style="color:#64748b">⚪ Offline</span>'}</td>
+        <td>
+          <b>${esc(s.name)}</b>
+          ${s.classCode ? `<div style="font-size:0.74rem;color:#0f5f7d;font-weight:700">${esc(s.classCode)}</div>` : ''}
+        </td>
+        <td>${s.online ? '<span style="color:#15803d;font-weight:700">🟢 Online</span>' : `<span style="color:#64748b">⚪ Offline</span><div style="font-size:0.72rem;color:#94a3b8">${esc(formatLastSeen(s.lastSeenAt || s.updatedAt))}</div>`}</td>
         <td class="tnum">⭐ ${stars}</td>
         <td class="tnum">${acc}% (${cor}/${ans})</td>
         <td class="tnum">🔥 ${p.bestStreak || 0}x</td>
@@ -1142,7 +1674,10 @@ function renderTeacherDashboard(loaded = false) {
                  <button class="gbtn gbtn-red gbtn-sm" style="--h:26px;--cap:8px;font-size:0.72rem" onclick="teacherDeleteStudent('${esc(s.usernameKey)}',true)">⚠️ Yakin</button>
                  <button class="gbtn gbtn-wood gbtn-sm" style="--h:26px;--cap:8px;font-size:0.72rem" onclick="teacherConfirmDeleteKey='';renderTeacherDashboard(true)">Batal</button>
                </div>`
-            : `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.75rem" onclick="teacherDeleteStudent('${esc(s.usernameKey)}')">🗑️ Hapus</button>`}
+            : `<div style="display:flex;gap:5px;flex-wrap:wrap">
+                 <button class="gbtn gbtn-blue gbtn-sm" style="--h:28px;--cap:8px;font-size:0.75rem" onclick="openStudentDetailModal('${esc(s.usernameKey)}')">🔍 Detail Lengkap</button>
+                 <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.75rem" onclick="teacherDeleteStudent('${esc(s.usernameKey)}')">🗑️</button>
+               </div>`}
         </td>
       </tr>`;
   }).join('');
@@ -1150,45 +1685,74 @@ function renderTeacherDashboard(loaded = false) {
   app().innerHTML = `
     <div class="wrap">
       ${navBar()}
-      <div class="panel" style="display:grid;gap:14px">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-          <div>
-            <h1 class="gh wood" style="font-size:1.8rem">👑 Ruang Guru — Database Progres Siswa</h1>
-            <p style="font-size:0.9rem;color:var(--ink-soft)">
-              Kode Kelas Anda: <b class="tnum" style="color:#b91c1c">${esc(state.classCode || '-')}</b>
-              <button class="gbtn gbtn-gold gbtn-sm" style="--h:24px;--cap:8px;font-size:0.72rem;padding:2px 6px" onclick="copyTeacherClassCode()">📋 Salin</button> ·
-              Siswa di kelas ini: <b>${teacherStudentsCache.length}</b> ·
-              <b style="color:${mqApi.isFirebaseReady() ? '#15803d' : '#94622b'}">${mqApi.isFirebaseReady() ? '🔥 Firebase Cloud' : '💾 Server Lokal'}</b>
-            </p>
+      <div style="display:grid;gap:14px">
+        <div class="panel" style="display:grid;gap:14px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+            <div>
+              <h1 class="gh wood" style="font-size:clamp(1.45rem,3.4vw,1.85rem);margin-bottom:2px">👑 Ruang Guru — Database Progres Siswa</h1>
+              <div class="meta-action-row">
+                <span class="class-code-pill tnum">🏫 ${isAllScope ? 'Semua Kelas' : esc(activeEntry ? activeEntry.label : 'Kelas')}: <b>${isAllScope ? `${entries.length} Kelas` : esc(state.classCode || '-')}</b></span>
+                ${!isAllScope ? `<button class="gbtn gbtn-gold gbtn-sm" id="teacherCopyBtn" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="copyTeacherClassCode(this)">📋 Salin</button>` : ''}
+                <span class="badge-pill tnum">👥 Siswa tercatat: <b>${teacherStudentsCache.length}</b></span>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="gbtn gbtn-green gbtn-sm" onclick="openTeacherDashboard()">🔄 Segarkan Data</button>
+              <button class="gbtn gbtn-gold gbtn-sm" onclick="exportStudentsCSV()">📥 Ekspor CSV</button>
+              <button class="gbtn gbtn-sm" onclick="navigate('town')">🌍 Pantau Open World</button>
+              <button class="gbtn gbtn-red gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>
+              <button class="gbtn gbtn-red gbtn-sm" onclick="openDeleteAccountModal()">🗑️ Hapus Akun Saya</button>
+            </div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="gbtn gbtn-green gbtn-sm" onclick="openTeacherDashboard()">🔄 Segarkan Data</button>
-            <button class="gbtn gbtn-gold gbtn-sm" onclick="exportStudentsCSV()">📥 Ekspor CSV</button>
-            <button class="gbtn gbtn-sm" onclick="navigate('town')">🌍 Pantau Open World</button>
-            <button class="gbtn gbtn-red gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>
-            <button class="gbtn gbtn-wood gbtn-sm" onclick="openFirebaseSetupModal()">🔥 Atur Firebase</button>
-            <button class="gbtn gbtn-red gbtn-sm" onclick="openDeleteAccountModal()">🗑️ Hapus Akun Saya</button>
+
+          <div class="class-tab-strip">
+            ${entries.map(e => `
+              <button class="class-tab-pill ${!isAllScope && state.classCode === e.code ? 'active' : ''}" onclick="selectTeacherClass('${esc(e.code)}')">
+                🏫 ${esc(e.label)} · <span class="tnum">${esc(e.code)}</span>
+              </button>`).join('')}
+            ${entries.length > 1 ? `
+              <button class="class-tab-pill ${isAllScope ? 'active' : ''}" onclick="setTeacherDashboardScope('all')">
+                📚 Semua Kelas (${entries.length})
+              </button>` : ''}
+            <button class="gbtn gbtn-green gbtn-sm" style="--h:32px;--cap:10px;font-size:0.78rem" onclick="openManageClassesModal()">➕ Kelola / Tambah Kelas</button>
+          </div>
+
+          <div class="teacher-table-wrap">
+            <table class="teacher-table">
+              <thead>
+                <tr>
+                  <th>Nama Siswa</th>
+                  <th>Status</th>
+                  <th>Bintang</th>
+                  <th>Akurasi</th>
+                  <th>Streak</th>
+                  <th>Koin</th>
+                  <th>Aktivitas Terakhir</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows || `<tr><td colspan="8" style="text-align:center;color:var(--ink-soft);padding:18px">${loaded ? `Belum ada siswa yang bergabung di ${isAllScope ? 'kelas mana pun' : `Kode Kelas "${esc(state.classCode || '-')}"`}. Bagikan Kode Kelas ini agar siswa memasukkannya saat Login/Daftar!` : 'Memuat database siswa…'}</td></tr>`}
+              </tbody>
+            </table>
           </div>
         </div>
 
-        <div class="teacher-table-wrap">
-          <table class="teacher-table">
-            <thead>
-              <tr>
-                <th>Nama Siswa</th>
-                <th>Status</th>
-                <th>Bintang</th>
-                <th>Akurasi</th>
-                <th>Streak</th>
-                <th>Koin</th>
-                <th>Aktivitas Terakhir</th>
-                <th>Aksi</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rows || `<tr><td colspan="8" style="text-align:center;color:var(--ink-soft);padding:18px">${loaded ? `Belum ada siswa yang bergabung dengan Kode Kelas "${esc(state.classCode || '-')}". Bagikan Kode Kelas ini agar siswa memasukkannya saat Login/Daftar!` : 'Memuat database siswa…'}</td></tr>`}
-            </tbody>
-          </table>
+        <div class="panel" style="display:grid;gap:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <div>
+              <h2 class="gh wood" style="font-size:1.38rem">📊 Analitik Penguasaan Materi Kelas (9 Topik)</h2>
+              <p class="heading-sub" style="font-size:0.86rem;color:var(--ink-soft)">Pantau materi mana yang sudah dikuasai atau masih lemah agar mudah menentukan remedial.</p>
+            </div>
+            ${classAnalytics.weakest
+              ? `<button class="gbtn gbtn-red gbtn-sm" onclick="openBuilderPage('create','${classAnalytics.weakest.id}')">📝 Buat Soal Remedial (${esc(classAnalytics.weakest.title)})</button>`
+              : ''}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <span class="badge-pill">💪 Terkuat: ${classAnalytics.strongest ? `${classAnalytics.strongest.icon} ${esc(classAnalytics.strongest.title)} (${classAnalytics.strongest.masteryPct}%)` : 'Belum ada data latihan'}</span>
+            <span class="badge-pill warn">⚠️ Perlu Penguatan: ${classAnalytics.weakest ? `${classAnalytics.weakest.icon} ${esc(classAnalytics.weakest.title)} (${classAnalytics.weakest.masteryPct}%)` : 'Belum ada data latihan'}</span>
+          </div>
+          ${renderTopicCardsHtml(classAnalytics.list, false)}
         </div>
       </div>
     </div>`;
@@ -1207,10 +1771,10 @@ function openJoinClassModal() {
         <button class="gbtn gbtn-red gbtn-round" style="width:36px;height:36px" onclick="$('#join-class-modal')?.remove()">×</button>
       </div>
       <p style="font-size:0.88rem;color:var(--ink-soft)">
-        Masukkan <b>Kode Kelas</b> dari Gurumu (contoh: <b>SARI-42</b>) agar nilaimu tampil di kelas Gurumu. Kosongkan jika ingin keluar dari kelas.
+        Masukkan <b>Kode Kelas</b> dari Gurumu (contoh: <b>VII-3</b>) agar nilaimu tampil di kelas Gurumu. Kosongkan jika ingin keluar dari kelas.
       </p>
       <input class="input-journal" id="joinClassInput" maxlength="12" value="${esc(state.classCode || '')}"
-        placeholder="Contoh: SARI-42" style="text-transform:uppercase;letter-spacing:0.08em">
+        placeholder="Contoh: VII-3" style="text-transform:uppercase;letter-spacing:0.08em">
       <div id="joinClassErr" style="color:#b91c1c;font-weight:700;font-size:0.84rem"></div>
       <button class="gbtn gbtn-gold gbtn-full" onclick="submitJoinClass()">💾 Simpan Kode Kelas</button>
     </div>`;
@@ -1301,19 +1865,23 @@ async function submitDeleteMyAccount() {
 }
 
 function exportStudentsCSV() {
-  const header = ['Nama,Status,Bintang,Akurasi%,Benar,Dijawab,StreakTerbaik,Koin,Aktivitas'];
+  const header = ['Nama,Kelas,Status,Bintang,Akurasi%,Benar,Dijawab,StreakTerbaik,Koin,TopikTerkuat,PerluLatihan,Aktivitas'];
   const lines = teacherStudentsCache.map(s => {
     const p = s.progress || {};
     const stars = Object.values(p.islandStars || {}).reduce((a, o) => a + Object.values(o || {}).reduce((x, y) => x + y, 0), 0);
     const ans = Number(p.totalAnswered || 0);
     const cor = Number(p.totalCorrect || 0);
     const acc = ans > 0 ? Math.round((cor / ans) * 100) : 0;
-    return `"${String(s.name).replace(/"/g, '""')}",${s.online ? 'Online' : 'Offline'},${stars},${acc},${cor},${ans},${p.bestStreak || 0},${p.coins || 0},"${String(s.lastActivity || '').replace(/"/g, '""')}"`;
+    const an = analyzeTopicsForProgress(p);
+    const bestLbl = an.strongest ? `${an.strongest.title} (${an.strongest.masteryPct}%)` : '-';
+    const weakLbl = an.weakest ? `${an.weakest.title}${an.weakest.masteryPct !== null ? ` (${an.weakest.masteryPct}%)` : ''}` : '-';
+    const cc = s.classCode || p.classCode || '-';
+    return `"${String(s.name).replace(/"/g, '""')}","${String(cc).replace(/"/g, '""')}",${s.online ? 'Online' : 'Offline'},${stars},${acc},${cor},${ans},${p.bestStreak || 0},${p.coins || 0},"${bestLbl.replace(/"/g, '""')}","${weakLbl.replace(/"/g, '""')}","${String(s.lastActivity || '').replace(/"/g, '""')}"`;
   });
   const blob = new Blob([header.concat(lines).join('\n')], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'rekap_siswa_mathquest.csv';
+  a.download = `rekap_siswa_${teacherDashboardScope === 'all' ? 'semua_kelas' : (state.classCode || 'mathquest')}.csv`;
   a.click();
   audio.play('coin');
 }
@@ -2475,6 +3043,7 @@ function renderPlay() {
             <b style="color:#543211">${ps.mode === 'mission' ? `Soal ${ps.idx + 1} dari 5` : `Soal #${ps.answeredCount + 1}`}</b>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button class="gbtn gbtn-sm gbtn-wood" onclick="openCalcModal()">🧮 Kalkulator</button>
+              <button class="gbtn gbtn-sm gbtn-wood" onclick="openScratchpadModal('${esc(isl.title)}')">✏️ Kertas Hitung</button>
               ${canSpyglass ? `<button class="gbtn gbtn-sm gbtn-gold" onclick="useSpyglass()">🔭 Hapus 2 Salah</button>` : ''}
               ${canFormula ? `<button class="gbtn gbtn-sm" onclick="toggleFormulaHint()">📒 ${ps.showFormula ? 'Tutup Rumus' : 'Intip Rumus'}</button>` : ''}
               ${ps.mode === 'practice' ? `<button class="gbtn gbtn-sm gbtn-green" onclick="finishPlay()">Selesai & Rapor</button>` : ''}
@@ -2521,6 +3090,7 @@ function answerQuestion(idx) {
   const q = playState.questions[playState.idx];
   const ok = idx === q.correct;
   state.totalAnswered++;
+  state.recordTopicAnswer(q.topic || playState.islandId, ok);
   playState.reviewLog.push({ text: q.text, chosen: q.options[idx], correct: q.options[q.correct], ok, explanation: q.explanation });
 
   if (ok) {
@@ -2576,6 +3146,7 @@ function finishPlay() {
       if (islands.filter(i => state.getCompletedStages(i.id) > 0).length >= 4) state.unlockBadge('all-islands');
     }
   } else if (ps.mode === 'blitz') {
+    state.recordModePlay('blitz');
     if (score > state.blitzBest) state.blitzBest = score;
     if (score >= 8) state.unlockBadge('blitz-master');
   }
@@ -2749,8 +3320,8 @@ async function renderLeaderboard() {
     <div class="wrap">
       ${navBar()}
       <div style="display:grid;gap:14px">
-        <div class="panel" style="text-align:center;display:grid;gap:12px">
-          <h1 class="gh wood" style="font-size:clamp(1.65rem,3.8vw,2.2rem)">🏆 Papan Peringkat &amp; Podium Juara</h1>
+        <div class="panel" style="text-align:center;display:grid;gap:14px">
+          <h1 class="gh wood" style="font-size:clamp(1.65rem,3.8vw,2.2rem);margin-bottom:2px">🏆 Papan Peringkat &amp; Podium Juara</h1>
           <p style="font-size:0.9rem;color:var(--ink-soft)">Skor Peringkat dihitung dari Total Bintang Pulau, Jawaban Benar, dan Kombo Terbaik!</p>
           ${state.classCode ? `
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
@@ -2810,10 +3381,179 @@ async function renderLeaderboard() {
     </div>`;
 }
 
-// ── PAGE: Rapor ───────────────────────────────────────────────────
+// ── PAGE: Rapor & Sertifikat / Cetak PDF ──────────────────────────
+function getRankNameForCorrect(cor) {
+  const ranks = GAME_DATA.ranks || [];
+  let cur = ranks[0];
+  for (const r of ranks) if (Number(cor || 0) >= r.minCorrect) cur = r;
+  return cur ? cur.name : 'Kelasi Magang';
+}
+
+function buildPrintableSheetHtml(kind, profile) {
+  const p = profile || state.snapshot();
+  const cor = Number(p.totalCorrect || 0);
+  const ans = Number(p.totalAnswered || 0);
+  const acc = ans > 0 ? Math.round((cor / ans) * 100) : 0;
+  const totalStars = Object.values(p.islandStars || {}).reduce((s, o) => s + Object.values(o || {}).reduce((a, b) => a + Number(b || 0), 0), 0);
+  const maxStars = islands.length * 15;
+  const unlockedCount = badgeDefs.filter(b => (p.badges || []).includes(b.id)).length;
+  const rankName = p.role === 'teacher' ? 'Pengajar MathQuest' : getRankNameForCorrect(cor);
+  const an = analyzeTopicsForProgress(p);
+  const dateStr = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+  const conqueredCount = an.list.filter(t => t.stars >= 5).length;
+
+  if (kind === 'rapor') {
+    return `
+      <div class="cert-frame" style="text-align:left;background:#fff;border-color:#0f3f59">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0f3f59;padding-bottom:8px;flex-wrap:wrap;gap:8px">
+          <div>
+            <div style="font-size:0.78rem;font-weight:800;letter-spacing:0.08em;color:#0f5f7d">MATHQUEST: KERAJAAN ANGKA</div>
+            <h2 style="font-family:var(--f-display);font-size:1.45rem;color:#543211;margin:0">📄 RAPOR HASIL BELAJAR MATEMATIKA</h2>
+          </div>
+          <div style="text-align:right;font-size:0.8rem">
+            <div>Tanggal: <b>${dateStr}</b></div>
+            <div>Kelas: <b>${esc(p.classCode || 'Mandiri')}</b></div>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;font-size:0.84rem;background:#f8fafc;padding:10px;border-radius:8px;border:1px solid #cbd5e1">
+          <div>Nama: <b>${esc(p.name)}</b></div>
+          <div>Pangkat: <b>${esc(rankName)}</b></div>
+          <div>Bintang: <b>${totalStars}/${maxStars} ⭐</b></div>
+          <div>Akurasi: <b>${acc}% (${cor}/${ans})</b></div>
+          <div>Kombo Terbaik: <b>${p.bestStreak || 0}x</b></div>
+          <div>Lencana: <b>${unlockedCount}/${badgeDefs.length}</b></div>
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:0.82rem;margin-top:4px">
+          <thead>
+            <tr style="background:#0f3f59;color:#fff">
+              <th style="padding:6px 8px;text-align:left">Materi / Pulau</th>
+              <th style="padding:6px 8px;text-align:center">Bintang</th>
+              <th style="padding:6px 8px;text-align:center">Benar / Soal</th>
+              <th style="padding:6px 8px;text-align:center">Akurasi</th>
+              <th style="padding:6px 8px;text-align:left">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${an.list.map((t, i) => `
+              <tr style="background:${i % 2 ? '#f8fafc' : '#fff'};border-bottom:1px solid #e2e8f0">
+                <td style="padding:6px 8px"><b>${t.icon} ${esc(t.title)}</b></td>
+                <td style="padding:6px 8px;text-align:center">⭐ ${t.stars}/15</td>
+                <td style="padding:6px 8px;text-align:center">${t.answered > 0 ? `${t.correct}/${t.answered}` : '—'}</td>
+                <td style="padding:6px 8px;text-align:center"><b>${t.masteryPct !== null ? `${t.masteryPct}%` : '—'}</b></td>
+                <td style="padding:6px 8px">${t.masteryPct === null ? 'Belum Dicoba' : (t.masteryPct >= 75 ? 'Tuntas Baik' : (t.masteryPct >= 50 ? 'Cukup, Perlu Latihan' : 'Perlu Penguatan'))}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+        <div style="display:flex;justify-content:space-between;font-size:0.78rem;color:#475569;padding-top:6px">
+          <span>Topik Terkuat: <b>${an.strongest ? esc(an.strongest.title) : '—'}</b></span>
+          <span>Rekomendasi Latihan: <b>${an.weakest ? esc(an.weakest.title) : 'Pertahankan!'}</b></span>
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="cert-frame">
+      <div style="font-size:0.82rem;font-weight:800;letter-spacing:0.14em;color:#b45309">⚓ MATHQUEST: EKSPEDISI KERAJAAN ANGKA ⚓</div>
+      <h2 style="font-family:var(--f-display);font-size:1.72rem;color:#78350f;margin:0">🏅 SERTIFIKAT PENGHARGAAN</h2>
+      <p style="font-size:0.88rem;color:#5f4e3c;margin:0">Diberikan dengan bangga kepada Penjelajah Matematika:</p>
+      <div class="cert-name">${esc(p.name)}</div>
+      <div style="font-size:0.88rem;color:#451a03;font-weight:600">
+        Kelas: <b>${esc(p.classCode || 'Mandiri')}</b> · Pangkat: <b>${esc(rankName)}</b>
+      </div>
+      <p style="font-size:0.86rem;color:#3f2e1d;max-width:520px;margin:2px auto;line-height:1.45">
+        Atas ketekunan dan keberhasilan dalam ekspedisi pembelajaran Matematika SMP dengan perolehan
+        <b>${totalStars}/${maxStars} Bintang</b>, akurasi jawaban <b>${acc}%</b>, penaklukan <b>${conqueredCount}/${islands.length} Pulau</b>, serta <b>${unlockedCount} Lencana Kehormatan</b>.
+      </p>
+      <div class="cert-stamps">
+        ${an.list.map(t => `
+          <div class="cert-stamp-cell">
+            <b>${t.icon} ${esc(t.title)}</b>
+            <div style="color:#5f4e3c">⭐ ${t.stars}/15 · ${t.masteryPct !== null ? `${t.masteryPct}%` : 'Proses'}</div>
+          </div>`).join('')}
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:10px;padding-top:8px;border-top:1.5px dashed #d97706;font-size:0.78rem;color:#5f4e3c">
+        <div style="text-align:left">
+          <div>Diterbitkan: <b>${dateStr}</b></div>
+          <div>Platform: MathQuest Kerajaan Angka</div>
+        </div>
+        <div style="text-align:right">
+          <div style="font-weight:800;color:#78350f">Mayzam Idzhar Hanafi</div>
+          <div>Pengembang MathQuest © 2026</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+let printModalTargetKey = '';
+let printModalKind = 'cert';
+
+function openPrintSheetModal(kind = 'cert', studentKey = '') {
+  audio.play('click');
+  printModalKind = kind === 'rapor' ? 'rapor' : 'cert';
+  printModalTargetKey = studentKey || '';
+  $('#print-modal')?.remove();
+  const m = document.createElement('div');
+  m.id = 'print-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `<div class="panel modal-card" style="max-width:760px;display:grid;gap:12px" id="printBox"></div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+  renderPrintPreviewModal();
+}
+
+function getPrintProfile() {
+  if (printModalTargetKey) {
+    const found = teacherStudentsCache.find(s => s.usernameKey === printModalTargetKey);
+    if (found) {
+      return Object.assign({}, found.progress || {}, {
+        name: found.name,
+        classCode: found.classCode || found.progress?.classCode || ''
+      });
+    }
+  }
+  return state.snapshot();
+}
+
+function renderPrintPreviewModal() {
+  const box = $('#printBox');
+  if (!box) return;
+  const profile = getPrintProfile();
+  const sheetHtml = buildPrintableSheetHtml(printModalKind, profile);
+  let area = $('#mq-print-area');
+  if (!area) {
+    area = document.createElement('div');
+    area.id = 'mq-print-area';
+    document.body.appendChild(area);
+  }
+  area.innerHTML = sheetHtml;
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <h2 style="font-family:var(--f-display);color:#543211;font-size:1.38rem">🖨️ Pratinjau Cetak / Simpan PDF</h2>
+      <button class="gbtn gbtn-red gbtn-round" style="width:36px;height:36px" onclick="$('#print-modal')?.remove()">×</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="gbtn gbtn-sm ${printModalKind === 'cert' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="printModalKind='cert';audio.play('click');renderPrintPreviewModal()">🏅 Sertifikat Ekspedisi</button>
+        <button class="gbtn gbtn-sm ${printModalKind === 'rapor' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="printModalKind='rapor';audio.play('click');renderPrintPreviewModal()">📄 Rapor Hasil Belajar</button>
+      </div>
+      <button class="gbtn gbtn-green gbtn-sm" onclick="triggerPdfPrint()">🖨️ Cetak / Simpan PDF</button>
+    </div>
+    <div class="print-preview-wrap">${sheetHtml}</div>
+    <small style="color:var(--ink-soft)">💡 Tip: Saat jendela cetak muncul, pilih <b>Simpan sebagai PDF / Save as PDF</b> untuk mengunduh file PDF.</small>`;
+}
+
+function triggerPdfPrint() {
+  const area = $('#mq-print-area');
+  if (area) area.innerHTML = buildPrintableSheetHtml(printModalKind, getPrintProfile());
+  audio.play('coin');
+  setTimeout(() => window.print(), 80);
+}
+
 function renderRapor() {
   const acc = state.totalAnswered > 0 ? Math.round((state.totalCorrect / state.totalAnswered) * 100) : 0;
   const unlockedCount = badgeDefs.filter(b => state.hasBadge(b.id)).length;
+  const topicAn = analyzeTopicsForProgress(state.snapshot());
   app().innerHTML = `
     <div class="wrap">
       ${navBar()}
@@ -2825,6 +3565,8 @@ function renderRapor() {
           <small style="color:var(--ink-soft)">
             Total Koin: 🪙 ${state.coins} · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>
           </small>
+          <button class="gbtn gbtn-green gbtn-sm gbtn-full" onclick="openPrintSheetModal('cert')">🏅 Cetak Sertifikat / PDF</button>
+          <button class="gbtn gbtn-blue gbtn-sm gbtn-full" onclick="openPrintSheetModal('rapor')">📄 Cetak Rapor / PDF</button>
           ${state.role !== 'teacher' ? `<button class="gbtn gbtn-gold gbtn-sm gbtn-full" onclick="openJoinClassModal()">🏫 ${state.classCode ? 'Ganti Kode Kelas' : 'Gabung Kelas Guru'}</button>` : ''}
           <button class="gbtn gbtn-wood gbtn-sm gbtn-full" style="margin-top:4px" onclick="doLogout()">🚪 Keluar Akun</button>
           <button class="gbtn gbtn-red gbtn-sm gbtn-full" onclick="openDeleteAccountModal()">🗑️ Hapus Akun Saya</button>
@@ -2843,8 +3585,22 @@ function renderRapor() {
             </div>
           </div>
 
+          <div class="panel" style="display:grid;gap:10px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <h3 style="font-family:var(--f-display);color:#543211">🧭 Analisis Topik &amp; Rekomendasi</h3>
+              ${topicAn.weakest
+                ? `<button class="gbtn gbtn-gold gbtn-sm" onclick="openIsland('${topicAn.weakest.id}')">🔬 Latih ${esc(topicAn.weakest.title)}</button>`
+                : ''}
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <span class="badge-pill">💪 Terkuat: ${topicAn.strongest ? `${topicAn.strongest.icon} ${esc(topicAn.strongest.title)} (${topicAn.strongest.masteryPct}%)` : 'Mulai Misi dulu!'}</span>
+              <span class="badge-pill warn">🎯 Fokus Berikutnya: ${topicAn.weakest ? `${topicAn.weakest.icon} ${esc(topicAn.weakest.title)}${topicAn.weakest.masteryPct !== null ? ` (${topicAn.weakest.masteryPct}%)` : ''}` : 'Semua Tuntas!'}</span>
+            </div>
+            ${renderTopicCardsHtml(topicAn.list, true)}
+          </div>
+
           <div class="panel">
-            <h3 style="font-family:var(--f-display);color:#543211">🏅 Lencana (${unlockedCount}/${badgeDefs.length})</h3>
+            <h3 style="font-family:var(--f-display);color:#543211;margin-bottom:10px">🏅 Lencana (${unlockedCount}/${badgeDefs.length})</h3>
             <div class="badge-grid">
               ${badgeDefs.map(b => `
                 <div class="badge-tile ${state.hasBadge(b.id) ? '' : 'locked'}">
@@ -2898,7 +3654,7 @@ function runPreloader() {
     finished = true;
     setTimeout(() => {
       loader?.classList.add('done');
-      setTimeout(() => playOpening3D(), 80);
+      window.prefetchRemainingAssets?.();
     }, 100);
   };
 
@@ -2929,8 +3685,17 @@ document.addEventListener('DOMContentLoaded', () => {
   audio.tryStartBgm('adventure');
   if (typeof refreshClassBank === 'function') refreshClassBank();
   runPreloader();
-  if (state.name) navigate('lobby');
-  else navigate('login');
+  startPresenceLoop();
+  if (state.name) {
+    navigate('lobby');
+    sendPresenceHeartbeat(true, 'Lobby');
+  } else {
+    navigate('login');
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && state.name) sendPresenceHeartbeat(true);
 });
 
 document.addEventListener('keydown', e => {

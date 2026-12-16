@@ -311,9 +311,11 @@ window.GAME_DATA = {
   ],
 
   snakesBoard: {
-    ladders: { 3: 14, 8: 19, 12: 24, 17: 27 },
-    snakes: { 16: 5, 22: 10, 26: 13, 29: 18 },
-    treasures: [6, 15, 23]
+    size: 100,
+    ladders: { 4: 25, 13: 46, 28: 55, 42: 63, 50: 69, 62: 81, 74: 92 },
+    snakes: { 27: 5, 40: 3, 54: 31, 66: 45, 76: 58, 89: 53, 97: 78 },
+    treasures: [9, 19, 36, 60, 84],
+    duels: [15, 35, 57, 71, 86, 94]
   }
 };
 
@@ -331,8 +333,10 @@ window.CUSTOM_CLASS_BANK = {
 };
 
 // ── Procedural Math Question Generator (Progressive Level 1..5) ─────
-window.generateQuestion = function (islandId, level = 3) {
-  const lvl = Math.max(1, Math.min(5, Number(level) || 3));
+function generateQuestionCore(islandId, level) {
+  const lvl = (level === undefined || level === null)
+    ? (Math.floor(Math.random() * 5) + 1)
+    : Math.max(1, Math.min(5, Number(level) || 3));
   const bankPool = window.CUSTOM_CLASS_BANK && window.CUSTOM_CLASS_BANK[islandId];
   if (Array.isArray(bankPool) && bankPool.length > 0 && Math.random() < 0.3) {
     const picked = bankPool[Math.floor(Math.random() * bankPool.length)];
@@ -430,68 +434,81 @@ window.generateQuestion = function (islandId, level = 3) {
   if (islandId === 'pecahan') {
     if (lvl === 1) {
       const simples = [
-        ['1/2', '50%'], ['1/4', '25%'], ['3/4', '75%'], ['1/5', '20%'], ['2/5', '40%'], ['3/5', '60%']
+        ['1/2', '50%'], ['1/4', '25%'], ['3/4', '75%'], ['1/5', '20%'],
+        ['2/5', '40%'], ['3/5', '60%'], ['4/5', '80%'], ['1/10', '10%'],
+        ['3/10', '30%'], ['7/10', '70%'], ['9/10', '90%'], ['1/8', '12,5%']
       ];
       const [fr, pct] = pick(simples);
-      const { options, correct } = buildOptions(pct, ['25%', '50%', '75%', '40%', '30%'].filter(x => x !== pct));
+      const { options, correct } = buildOptions(pct, ['25%', '50%', '75%', '40%', '30%', '60%', '80%', '20%'].filter(x => x !== pct));
       return {
         text: `[Level 1] Ubahlah pecahan ${fr} menjadi bentuk persen!`,
         options, correct,
         explanation: `${fr} senilai dengan ${pct} karena (${fr}) × 100% = ${pct}.`
       };
     }
-    if (lvl === 2) {
-      const pairs = [[1, 2, 1, 4], [1, 3, 1, 6], [2, 3, 1, 6], [2, 5, 1, 10], [1, 2, 1, 8]];
-      const [n1, d1, n2, d2] = pick(pairs);
-      const num = n1 * d2 + n2 * d1;
-      const den = d1 * d2;
-      const g = gcd(num, den);
-      const ans = `${num / g}/${den / g}`;
-      const { options, correct } = buildOptions(ans, [`${n1 + n2}/${d1 + d2}`, `${num / g + 1}/${den / g}`, `${n1 + n2}/${d2}`]);
-      return {
-        text: `[Level 2] Berapakah hasil dari ${n1}/${d1} + ${n2}/${d2}?`,
-        options, correct,
-        explanation: `Samakan penyebutnya ke KPK: ${n1}/${d1} + ${n2}/${d2} = ${ans}.`
-      };
-    }
-    if (lvl === 3) {
-      const pairs = [[1, 2, 1, 3], [2, 3, 1, 4], [3, 4, 1, 3], [3, 5, 1, 2]];
-      const [n1, d1, n2, d2] = pick(pairs);
-      const isSub = Math.random() > 0.5;
+    if (lvl === 2 || lvl === 3) {
+      const dens = lvl === 2 ? [2, 3, 4, 5, 6, 8, 10] : [3, 4, 5, 6, 7, 8, 9, 10, 12];
+      let d1 = pick(dens), d2 = pick(dens);
+      while (d2 === d1) d2 = pick(dens);
+      let n1 = randInt(1, d1 - 1), n2 = randInt(1, d2 - 1);
+      const isSub = lvl === 3 && Math.random() > 0.45;
+      if (isSub && (n1 / d1) <= (n2 / d2)) {
+        [n1, d1, n2, d2] = [n2, d2, n1, d1];
+        if (n1 / d1 === n2 / d2) { d1 = 4; n1 = 3; d2 = 3; n2 = 1; }
+      }
       const num = isSub ? (n1 * d2 - n2 * d1) : (n1 * d2 + n2 * d1);
       const den = d1 * d2;
       const g = gcd(num, den);
       const sn = num / g, sd = den / g;
       const ans = sd === 1 ? `${sn}` : `${sn}/${sd}`;
       const op = isSub ? '−' : '+';
-      const { options, correct } = buildOptions(ans, [`${Math.abs(n1 + (isSub ? -n2 : n2))}/${d1 + d2}`, `${sn + 1}/${sd}`, `${sn}/${sd + 2}`]);
+      const { options, correct } = buildOptions(ans, [
+        `${Math.max(1, Math.abs(n1 + (isSub ? -n2 : n2)))}/${d1 + d2}`,
+        `${sn + 1}/${Math.max(2, sd)}`,
+        `${Math.max(1, sn)}/${sd + 2}`,
+        `${Math.max(1, sn - 1)}/${Math.max(2, sd)}`
+      ]);
       return {
-        text: `[Level 3] Hitunglah ${n1}/${d1} ${op} ${n2}/${d2}!`,
+        text: `[Level ${lvl}] Hitunglah hasil dari ${n1}/${d1} ${op} ${n2}/${d2}!`,
         options, correct,
-        explanation: `${n1}/${d1} ${op} ${n2}/${d2} = (${n1 * d2} ${op} ${n2 * d1})/${den} = ${ans}.`
+        explanation: `Samakan penyebut ke KPK: ${n1}/${d1} ${op} ${n2}/${d2} = (${n1 * d2} ${op} ${n2 * d1})/${den} = ${ans}.`
       };
     }
     if (lvl === 4) {
-      const mults = [[2, 3, 3, 4], [3, 5, 5, 6], [2, 5, 3, 4], [4, 7, 7, 8], [3, 4, 2, 9]];
-      const [n1, d1, n2, d2] = pick(mults);
+      const dens = [3, 4, 5, 6, 7, 8, 9, 10];
+      const d1 = pick(dens), d2 = pick(dens);
+      const n1 = randInt(1, d1 - 1), n2 = randInt(1, d2 - 1);
       const num = n1 * n2, den = d1 * d2;
       const g = gcd(num, den);
-      const ans = `${num / g}/${den / g}`;
-      const { options, correct } = buildOptions(ans, [`${n1 + n2}/${d1 + d2}`, `${(n1 * d2)}/${(d1 * n2)}`, `${num / g + 1}/${den / g}`]);
+      const sn = num / g, sd = den / g;
+      const ans = sd === 1 ? `${sn}` : `${sn}/${sd}`;
+      const { options, correct } = buildOptions(ans, [
+        `${n1 + n2}/${d1 + d2}`,
+        `${n1 * d2}/${d1 * n2}`,
+        `${sn + 1}/${Math.max(2, sd)}`,
+        `${Math.max(1, sn)}/${sd + 1}`
+      ]);
       return {
         text: `[Level 4] Berapakah hasil perkalian (${n1}/${d1}) × (${n2}/${d2})?`,
         options, correct,
         explanation: `Kalikan pembilang × pembilang dan penyebut × penyebut: ${num}/${den} disederhanakan menjadi ${ans}.`
       };
     }
-    // Level 5 Boss: Division of fractions OR combined fraction of quantity
-    const divs = [[2, 3, 4, 5], [3, 4, 3, 8], [2, 5, 4, 5], [3, 4, 1, 2]];
-    const [n1, d1, n2, d2] = pick(divs);
+    // Level 5 Boss: Division of fractions
+    const dens = [3, 4, 5, 6, 8, 9, 10];
+    let d1 = pick(dens), d2 = pick(dens);
+    let n1 = randInt(1, d1 - 1), n2 = randInt(1, d2 - 1);
+    if (n1 * d2 === d1 * n2) n1 = Math.max(1, (n1 % (d1 - 1)) + 1);
     const num = n1 * d2, den = d1 * n2;
     const g = gcd(num, den);
     const sn = num / g, sd = den / g;
     const ans = sd === 1 ? `${sn}` : `${sn}/${sd}`;
-    const { options, correct } = buildOptions(ans, [`${n1 * n2}/${d1 * d2}`, `${sd}/${sn}`, `${sn + 1}/${sd}`]);
+    const { options, correct } = buildOptions(ans, [
+      `${n1 * n2}/${d1 * d2}`,
+      `${sd}/${Math.max(1, sn)}`,
+      `${sn + 1}/${Math.max(2, sd)}`,
+      `${Math.max(1, sn)}/${sd + 2}`
+    ]);
     return {
       text: `[Boss Lv.5] Hitung hasil pembagian: (${n1}/${d1}) ÷ (${n2}/${d2})`,
       options, correct,
@@ -500,13 +517,14 @@ window.generateQuestion = function (islandId, level = 3) {
   }
 
   if (islandId === 'himpunan') {
-    const start = randInt(1, 3);
+    const start = randInt(1, 9);
+    const stp = pick([1, 2]);
     if (lvl === 1) {
-      const A = [start, start + 1, start + 2];
-      const B = [start + 1, start + 2, start + 3];
+      const A = [start, start + stp, start + 2 * stp];
+      const B = [start + stp, start + 2 * stp, start + 3 * stp];
       const inter = A.filter(x => B.includes(x));
       const ans = `{${inter.join(', ')}}`;
-      const { options, correct } = buildOptions(ans, [`{${start}, ${start + 3}}`, `{${A.join(', ')}}`, `{${start}, ${start + 1}, ${start + 2}, ${start + 3}}`]);
+      const { options, correct } = buildOptions(ans, [`{${start}, ${start + 3 * stp}}`, `{${A.join(', ')}}`, `{${[...new Set([...A, ...B])].join(', ')}}`]);
       return {
         text: `[Level 1] A = {${A.join(', ')}} dan B = {${B.join(', ')}}. Tentukan irisan A ∩ B!`,
         options, correct,
@@ -514,11 +532,11 @@ window.generateQuestion = function (islandId, level = 3) {
       };
     }
     if (lvl === 2) {
-      const A = [start, start + 1, start + 2, start + 3];
-      const B = [start + 2, start + 3, start + 4, start + 5];
+      const A = [start, start + stp, start + 2 * stp, start + 3 * stp];
+      const B = [start + 2 * stp, start + 3 * stp, start + 4 * stp, start + 5 * stp];
       const union = [...new Set([...A, ...B])];
       const ans = `{${union.join(', ')}}`;
-      const { options, correct } = buildOptions(ans, [`{${start + 2}, ${start + 3}}`, `{${A.join(', ')}}`, `{${start}, ${start + 1}, ${start + 4}, ${start + 5}}`]);
+      const { options, correct } = buildOptions(ans, [`{${start + 2 * stp}, ${start + 3 * stp}}`, `{${A.join(', ')}}`, `{${start}, ${start + stp}, ${start + 4 * stp}, ${start + 5 * stp}}`]);
       return {
         text: `[Level 2] A = {${A.join(', ')}} dan B = {${B.join(', ')}}. Tentukan gabungan A ∪ B!`,
         options, correct,
@@ -526,21 +544,28 @@ window.generateQuestion = function (islandId, level = 3) {
       };
     }
     if (lvl === 3) {
-      const A = [start, start + 1, start + 2, start + 3];
-      const B = [start + 2, start + 3, start + 4, start + 5];
-      const diff = A.filter(x => !B.includes(x));
+      const A = [start, start + stp, start + 2 * stp, start + 3 * stp];
+      const B = [start + 2 * stp, start + 3 * stp, start + 4 * stp, start + 5 * stp];
+      const askBMinusA = Math.random() > 0.5;
+      const diff = askBMinusA ? B.filter(x => !A.includes(x)) : A.filter(x => !B.includes(x));
       const ans = `{${diff.join(', ')}}`;
-      const { options, correct } = buildOptions(ans, [`{${start + 2}, ${start + 3}}`, `{${start + 4}, ${start + 5}}`, `{${A.join(', ')}}`]);
+      const expr = askBMinusA ? 'B − A' : 'A − B';
+      const { options, correct } = buildOptions(ans, [
+        `{${start + 2 * stp}, ${start + 3 * stp}}`,
+        `{${(askBMinusA ? A.filter(x => !B.includes(x)) : B.filter(x => !A.includes(x))).join(', ')}}`,
+        `{${A.join(', ')}}`
+      ]);
       return {
-        text: `[Level 3] A = {${A.join(', ')}} dan B = {${B.join(', ')}}. Tentukan selisih himpunan A − B!`,
+        text: `[Level 3] A = {${A.join(', ')}} dan B = {${B.join(', ')}}. Tentukan selisih himpunan ${expr}!`,
         options, correct,
-        explanation: `A − B adalah anggota A yang tidak berada di B, yaitu ${ans}.`
+        explanation: `${expr} adalah anggota yang hanya ada di ${askBMinusA ? 'B dan bukan di A' : 'A dan bukan di B'}, yaitu ${ans}.`
       };
     }
     if (lvl === 4) {
-      const n = randInt(3, 5);
+      const n = randInt(3, 6);
       const ans = Math.pow(2, n);
-      const items = ['a', 'b', 'c', 'd', 'e'].slice(0, n);
+      const letters = pick([['a', 'b', 'c', 'd', 'e', 'f'], ['p', 'q', 'r', 's', 't', 'u'], ['1', '2', '3', '4', '5', '6']]);
+      const items = letters.slice(0, n);
       const { options, correct } = buildOptions(ans, [n * 2, n * n, ans / 2, ans + 4]);
       return {
         text: `[Level 4] Himpunan P = {${items.join(', ')}}. Berapa banyak seluruh himpunan bagian dari P?`,
@@ -548,67 +573,68 @@ window.generateQuestion = function (islandId, level = 3) {
         explanation: `Banyak himpunan bagian dari ${n} anggota adalah 2ⁿ = 2^${n} = ${ans}.`
       };
     }
-    // Level 5 Boss: Complement of (A ∪ B) in S = {1..8}
-    const S = [1, 2, 3, 4, 5, 6, 7, 8];
-    const A = [start, start + 1, start + 2];
-    const B = [start + 2, start + 3, start + 4];
+    // Level 5 Boss: Complement of (A ∪ B) in dynamic universe S
+    const base = randInt(1, 5);
+    const S = Array.from({ length: 8 }, (_, idx) => base + idx);
+    const A = [base, base + 1, base + 2];
+    const B = [base + 2, base + 3, base + 4];
     const comp = S.filter(x => !A.includes(x) && !B.includes(x));
     const ans = `{${comp.join(', ')}}`;
     const { options, correct } = buildOptions(ans, [
       `{${[...new Set([...A, ...B])].join(', ')}}`,
-      `{${start + 2}}`,
+      `{${base + 2}}`,
       `{${S.filter(x => !A.includes(x)).join(', ')}}`
     ]);
     return {
-      text: `[Boss Lv.5] Diketahui S = {1..8}, A = {${A.join(', ')}}, B = {${B.join(', ')}}. Tentukan komplemen (A ∪ B)ᶜ!`,
+      text: `[Boss Lv.5] Diketahui S = {${S[0]}..${S[7]}}, A = {${A.join(', ')}}, B = {${B.join(', ')}}. Tentukan komplemen (A ∪ B)ᶜ!`,
       options, correct,
       explanation: `A ∪ B = {${[...new Set([...A, ...B])].join(', ')}}. Anggota S selain A ∪ B adalah ${ans}.`
     };
   }
 
   // Aljabar (Level 1..5)
-  if (lvl === 1) {
-    const a = randInt(2, 4), b = randInt(1, 6), xVal = randInt(1, 4);
-    const ans = a * xVal + b;
-    const { options, correct } = buildOptions(ans, [a + xVal + b, a * xVal - b, ans + 2, ans - 1]);
-    return {
-      text: `[Level 1] Jika x = ${xVal}, berapakah nilai dari ${a}x + ${b}?`,
-      options, correct,
-      explanation: `Substitusi x = ${xVal}: ${a}(${xVal}) + ${b} = ${a * xVal} + ${b} = ${ans}.`
-    };
-  }
-  if (lvl === 2) {
-    const a = randInt(2, 7), b = randInt(2, 6), c = randInt(1, 6);
-    const ans = `${a + b}x + ${c}`;
-    const { options, correct } = buildOptions(ans, [`${a * b}x + ${c}`, `${a + b}x² + ${c}`, `${a + b + c}x`, `${a + b}x - ${c}`]);
-    return {
-      text: `[Level 2] Sederhanakan bentuk aljabar: ${a}x + ${c} + ${b}x`,
-      options, correct,
-      explanation: `Gabungkan suku sejenis: (${a}x + ${b}x) + ${c} = ${ans}.`
-    };
-  }
-  if (lvl === 3) {
-    const k = randInt(2, 5), m = randInt(1, 6);
-    const ans = `${k}x + ${k * m}`;
-    const { options, correct } = buildOptions(ans, [`${k}x + ${m}`, `${k + m}x`, `${k}x + ${k + m}`, `x + ${k * m}`]);
-    return {
-      text: `[Level 3] Jabarkan dengan sifat distributif: ${k}(x + ${m})`,
-      options, correct,
-      explanation: `Kalikan ${k} ke setiap suku: ${k}·x + ${k}·${m} = ${ans}.`
-    };
-  }
-  if (lvl === 4) {
-    const xAns = randInt(2, 8), a = randInt(2, 5), b = randInt(1, 9);
-    const rhs = a * xAns + b;
-    const { options, correct } = buildOptions(xAns, [xAns + 1, Math.max(1, xAns - 1), rhs - b, xAns + 2]);
-    return {
-      text: `[Level 4] Tentukan nilai x yang memenuhi persamaan: ${a}x + ${b} = ${rhs}`,
-      options, correct,
-      explanation: `${a}x = ${rhs} − ${b} = ${rhs - b}, sehingga x = ${rhs - b} ÷ ${a} = ${xAns}.`
-    };
-  }
-  // Level 5 Boss: Distributive + combine like terms k(ax + b) + cx
   if (islandId === 'aljabar') {
+    if (lvl === 1) {
+      const a = randInt(2, 4), b = randInt(1, 6), xVal = randInt(1, 4);
+      const ans = a * xVal + b;
+      const { options, correct } = buildOptions(ans, [a + xVal + b, a * xVal - b, ans + 2, ans - 1]);
+      return {
+        text: `[Level 1] Jika x = ${xVal}, berapakah nilai dari ${a}x + ${b}?`,
+        options, correct,
+        explanation: `Substitusi x = ${xVal}: ${a}(${xVal}) + ${b} = ${a * xVal} + ${b} = ${ans}.`
+      };
+    }
+    if (lvl === 2) {
+      const a = randInt(2, 7), b = randInt(2, 6), c = randInt(1, 6);
+      const ans = `${a + b}x + ${c}`;
+      const { options, correct } = buildOptions(ans, [`${a * b}x + ${c}`, `${a + b}x² + ${c}`, `${a + b + c}x`, `${a + b}x - ${c}`]);
+      return {
+        text: `[Level 2] Sederhanakan bentuk aljabar: ${a}x + ${c} + ${b}x`,
+        options, correct,
+        explanation: `Gabungkan suku sejenis: (${a}x + ${b}x) + ${c} = ${ans}.`
+      };
+    }
+    if (lvl === 3) {
+      const k = randInt(2, 5), m = randInt(1, 6);
+      const ans = `${k}x + ${k * m}`;
+      const { options, correct } = buildOptions(ans, [`${k}x + ${m}`, `${k + m}x`, `${k}x + ${k + m}`, `x + ${k * m}`]);
+      return {
+        text: `[Level 3] Jabarkan dengan sifat distributif: ${k}(x + ${m})`,
+        options, correct,
+        explanation: `Kalikan ${k} ke setiap suku: ${k}·x + ${k}·${m} = ${ans}.`
+      };
+    }
+    if (lvl === 4) {
+      const xAns = randInt(2, 8), a = randInt(2, 5), b = randInt(1, 9);
+      const rhs = a * xAns + b;
+      const { options, correct } = buildOptions(xAns, [xAns + 1, Math.max(1, xAns - 1), rhs - b, xAns + 2]);
+      return {
+        text: `[Level 4] Tentukan nilai x yang memenuhi persamaan: ${a}x + ${b} = ${rhs}`,
+        options, correct,
+        explanation: `${a}x = ${rhs} − ${b} = ${rhs - b}, sehingga x = ${rhs - b} ÷ ${a} = ${xAns}.`
+      };
+    }
+    // Level 5 Boss: Distributive + combine like terms k(ax + b) + cx
     const k = randInt(2, 4), a = randInt(2, 3), b = randInt(2, 5), c = randInt(2, 5);
     const ans = `${k * a + c}x + ${k * b}`;
     const { options, correct } = buildOptions(ans, [`${k * a + c}x + ${b}`, `${k + a + c}x + ${k * b}`, `${k * a}x + ${k * b + c}`, `${k * a - c}x + ${k * b}`]);
@@ -672,9 +698,15 @@ window.generateQuestion = function (islandId, level = 3) {
 
   // Teorema Pythagoras (Level 1..5)
   if (islandId === 'pythagoras') {
+    const prims = [[3, 4, 5], [5, 12, 13], [8, 15, 17], [7, 24, 25]];
+    const pickScaled = (maxK = 3) => {
+      const [ba, bb, bc] = pick(prims);
+      const k = randInt(1, maxK);
+      return [ba * k, bb * k, bc * k];
+    };
     if (lvl === 1) {
-      const [a, b, c] = pick([[3, 4, 5], [6, 8, 10]]);
-      const { options, correct } = buildOptions(c, [a + b, c + 2, c - 1, a * b]);
+      const [a, b, c] = pickScaled(2);
+      const { options, correct } = buildOptions(c, [a + b, c + 2, Math.max(2, c - 1), Math.abs(b - a)]);
       return {
         text: `[Level 1] Segitiga siku-siku memiliki sisi tegak ${a} cm dan ${b} cm. Panjang sisi miringnya (c) adalah...`,
         options, correct,
@@ -682,28 +714,40 @@ window.generateQuestion = function (islandId, level = 3) {
       };
     }
     if (lvl === 2) {
-      const [a, b, c] = pick([[5, 12, 13], [8, 15, 17], [9, 12, 15]]);
-      const { options, correct } = buildOptions(c, [a + b, c + 3, Math.max(2, c - 2), b + 1]);
+      const [a, b, c] = pickScaled(3);
+      const ctx = Math.random() > 0.5
+        ? `Kapal berlayar ${a} mil ke timur lalu ${b} mil ke utara. Jarak lurus kapal dari titik asal adalah...`
+        : `Sebuah layang-layang terbang sejauh ${a} m mendatar pada ketinggian ${b} m. Panjang benang lurusnya adalah...`;
+      const unit = ctx.includes('mil') ? 'mil' : 'meter';
+      const { options, correct } = buildOptions(`${c} ${unit}`, [`${a + b} ${unit}`, `${c + 3} ${unit}`, `${Math.max(2, c - 2)} ${unit}`]);
       return {
-        text: `[Level 2] Kapal berlayar ${a} mil ke timur lalu ${b} mil ke utara. Jarak lurus kapal dari titik asal adalah...`,
+        text: `[Level 2] ${ctx}`,
         options, correct,
-        explanation: `c = √(${a}² + ${b}²) = √(${a * a} + ${b * b}) = √${c * c} = ${c} mil.`
+        explanation: `c = √(${a}² + ${b}²) = √(${a * a} + ${b * b}) = √${c * c} = ${c} ${unit}.`
       };
     }
     if (lvl === 3) {
-      const [a, b, c] = pick([[3, 4, 5], [5, 12, 13], [6, 8, 10], [8, 15, 17]]);
-      const { options, correct } = buildOptions(a, [c - b, a + 2, c + b, b - 1]);
+      const [a, b, c] = pickScaled(3);
+      const askA = Math.random() > 0.5;
+      const known = askA ? b : a, missing = askA ? a : b;
+      const { options, correct } = buildOptions(missing, [c - known, missing + 2, c + known, Math.max(2, missing - 2)]);
       return {
-        text: `[Level 3] Diketahui sisi miring segitiga siku-siku ${c} cm dan satu sisi tegaknya ${b} cm. Panjang sisi lainnya adalah...`,
+        text: `[Level 3] Diketahui sisi miring segitiga siku-siku ${c} cm dan satu sisi tegaknya ${known} cm. Panjang sisi lainnya adalah...`,
         options, correct,
-        explanation: `a = √(${c}² − ${b}²) = √(${c * c} − ${b * b}) = √${a * a} = ${a} cm.`
+        explanation: `Sisi tegak = √(${c}² − ${known}²) = √(${c * c} − ${known * known}) = √${missing * missing} = ${missing} cm.`
       };
     }
     if (lvl === 4) {
       const cand = pick([
+        { arr: [3, 4, 5], jenis: 'Siku-siku', exp: '3² + 4² = 25 = 5², tepat Siku-siku.' },
         { arr: [5, 12, 13], jenis: 'Siku-siku', exp: '5² + 12² = 169 = 13², tepat Siku-siku.' },
+        { arr: [6, 8, 10], jenis: 'Siku-siku', exp: '6² + 8² = 100 = 10², tepat Siku-siku.' },
         { arr: [4, 5, 6], jenis: 'Lancip', exp: '4² + 5² = 41 > 6² (36), maka Lancip.' },
-        { arr: [4, 6, 9], jenis: 'Tumpul', exp: '4² + 6² = 52 < 9² (81), maka Tumpul.' }
+        { arr: [5, 6, 7], jenis: 'Lancip', exp: '5² + 6² = 61 > 7² (49), maka Lancip.' },
+        { arr: [6, 7, 8], jenis: 'Lancip', exp: '6² + 7² = 85 > 8² (64), maka Lancip.' },
+        { arr: [4, 6, 9], jenis: 'Tumpul', exp: '4² + 6² = 52 < 9² (81), maka Tumpul.' },
+        { arr: [5, 7, 10], jenis: 'Tumpul', exp: '5² + 7² = 74 < 10² (100), maka Tumpul.' },
+        { arr: [3, 5, 7], jenis: 'Tumpul', exp: '3² + 5² = 34 < 7² (49), maka Tumpul.' }
       ]);
       const { options, correct } = buildOptions(cand.jenis, ['Siku-siku', 'Lancip', 'Tumpul', 'Sama kaki']);
       return {
@@ -713,9 +757,7 @@ window.generateQuestion = function (islandId, level = 3) {
       };
     }
     // Level 5 Boss: Scaled triple ladder / tower problem
-    const scale = randInt(2, 3);
-    const [ba, bb, bc] = pick([[3, 4, 5], [5, 12, 13]]);
-    const a = ba * scale, b = bb * scale, c = bc * scale;
+    const [a, b, c] = pickScaled(4);
     const { options, correct } = buildOptions(`${b} m`, [`${b + 2} m`, `${c - a} m`, `${Math.max(2, b - 2)} m`]);
     return {
       text: `[Boss Lv.5] Tangga sepanjang ${c} m bersandar pada menara dengan kaki tangga berjarak ${a} m dari dinding. Tinggi menara yang dicapai adalah...`,
@@ -790,11 +832,16 @@ window.generateQuestion = function (islandId, level = 3) {
     if (lvl === 1) {
       const cases = [
         { q: 'mata dadu ganjil ({1, 3, 5})', ans: '1/2', exp: '3 dari 6 sisi adalah ganjil → 3/6 = 1/2.' },
+        { q: 'mata dadu genap ({2, 4, 6})', ans: '1/2', exp: '3 dari 6 sisi adalah genap → 3/6 = 1/2.' },
         { q: 'mata dadu kurang dari 3 ({1, 2})', ans: '1/3', exp: '2 dari 6 sisi kurang dari 3 → 2/6 = 1/3.' },
-        { q: 'mata dadu angka 6', ans: '1/6', exp: 'Hanya ada 1 sisi angka 6 dari 6 sisi → 1/6.' }
+        { q: 'mata dadu lebih dari 4 ({5, 6})', ans: '1/3', exp: '2 dari 6 sisi lebih dari 4 → 2/6 = 1/3.' },
+        { q: 'mata dadu faktor dari 6 ({1, 2, 3, 6})', ans: '2/3', exp: '4 dari 6 sisi adalah faktor 6 → 4/6 = 2/3.' },
+        { q: 'mata dadu kelipatan 3 ({3, 6})', ans: '1/3', exp: '2 dari 6 sisi kelipatan 3 → 2/6 = 1/3.' },
+        { q: 'mata dadu angka 6', ans: '1/6', exp: 'Hanya ada 1 sisi angka 6 dari 6 sisi → 1/6.' },
+        { q: 'mata dadu kurang dari 6 ({1, 2, 3, 4, 5})', ans: '5/6', exp: '5 dari 6 sisi bernilai kurang dari 6 → 5/6.' }
       ];
       const cs = pick(cases);
-      const { options, correct } = buildOptions(cs.ans, ['1/2', '1/3', '1/6', '2/3'].filter(x => x !== cs.ans));
+      const { options, correct } = buildOptions(cs.ans, ['1/2', '1/3', '1/6', '2/3', '5/6'].filter(x => x !== cs.ans));
       return {
         text: `[Level 1] Sebuah dadu dilempar 1 kali. Berapa peluang muncul ${cs.q}?`,
         options, correct,
@@ -802,20 +849,35 @@ window.generateQuestion = function (islandId, level = 3) {
       };
     }
     if (lvl === 2) {
-      const r = randInt(2, 5), b = randInt(3, 6), tot = r + b;
-      const g = gcd(r, tot);
-      const ans = `${r / g}/${tot / g}`;
-      const { options, correct } = buildOptions(ans, [`${b / gcd(b, tot)}/${tot / gcd(b, tot)}`, `${r}/${b}`, `1/${tot}`]);
+      const r = randInt(2, 8), b = randInt(2, 8), g2 = randInt(0, 4), tot = r + b + g2;
+      const askColor = pick(['merah', 'biru']);
+      const fav = askColor === 'merah' ? r : b;
+      const g = gcd(fav, tot);
+      const ans = `${fav / g}/${tot / g}`;
+      const greenNote = g2 > 0 ? `, dan ${g2} kelereng hijau` : '';
+      const { options, correct } = buildOptions(ans, [`${b / gcd(b, tot)}/${tot / gcd(b, tot)}`, `${fav}/${b}`, `1/${tot}`, `${(tot - fav) / gcd(tot - fav, tot)}/${tot / gcd(tot - fav, tot)}`]);
       return {
-        text: `[Level 2] Dalam kotak ada ${r} kelereng merah dan ${b} kelereng biru. Peluang terambil 1 kelereng merah adalah...`,
+        text: `[Level 2] Dalam kotak ada ${r} kelereng merah, ${b} kelereng biru${greenNote}. Peluang terambil 1 kelereng ${askColor} adalah...`,
         options, correct,
-        explanation: `Total kelereng = ${tot}. Peluang merah = ${r}/${tot} = ${ans}.`
+        explanation: `Total kelereng = ${tot}. Peluang ${askColor} = ${fav}/${tot} = ${ans}.`
       };
     }
     if (lvl === 3) {
+      if (Math.random() > 0.45) {
+        const pH = randInt(15, 85) / 100;
+        const pNot = (1 - pH).toFixed(2).replace('.', ',');
+        const pHStr = pH.toFixed(2).replace('.', ',');
+        const { options, correct } = buildOptions(pNot, [pHStr, (Math.min(0.95, 1 - pH + 0.15)).toFixed(2).replace('.', ','), (Math.max(0.05, 1 - pH - 0.1)).toFixed(2).replace('.', ',')]);
+        return {
+          text: `[Level 3] Peluang badai turun di pulau hari ini adalah ${pHStr}. Berapakah peluang TIDAK terjadi badai?`,
+          options, correct,
+          explanation: `Peluang komplemen P(Aᶜ) = 1 − ${pHStr} = ${pNot}.`
+        };
+      }
       const coins = pick([
         { txt: '2 uang koin dilempar bersamaan. Peluang muncul keduanya Gambar adalah...', ans: '1/4', exp: 'Ruang sampel {AA, AG, GA, GG} (4 hasil). Peluang GG = 1/4.' },
-        { txt: '2 uang koin dilempar bersamaan. Peluang muncul minimal 1 Angka adalah...', ans: '3/4', exp: 'Yang memuat A adalah {AA, AG, GA} → 3 dari 4 hasil = 3/4.' }
+        { txt: '2 uang koin dilempar bersamaan. Peluang muncul minimal 1 Angka adalah...', ans: '3/4', exp: 'Yang memuat A adalah {AA, AG, GA} → 3 dari 4 hasil = 3/4.' },
+        { txt: '1 koin dan 1 dadu dilempar bersamaan. Peluang muncul Angka dan mata dadu genap adalah...', ans: '1/4', exp: 'n(S) = 2 × 6 = 12. (A,2),(A,4),(A,6) ada 3 hasil → 3/12 = 1/4.' }
       ]);
       const { options, correct } = buildOptions(coins.ans, ['1/2', '1/4', '3/4', '1/3'].filter(x => x !== coins.ans));
       return {
@@ -825,8 +887,8 @@ window.generateQuestion = function (islandId, level = 3) {
       };
     }
     if (lvl === 4) {
-      const [num, den] = pick([[1, 2], [1, 3], [1, 6], [2, 3]]);
-      const n = den * randInt(6, 15);
+      const [num, den] = pick([[1, 2], [1, 3], [1, 4], [1, 5], [1, 6], [2, 3], [3, 4]]);
+      const n = den * randInt(4, 24);
       const ans = (num * n) / den;
       const { options, correct } = buildOptions(ans, [ans + 5, Math.max(1, ans - 5), n - ans, n]);
       return {
@@ -840,9 +902,13 @@ window.generateQuestion = function (islandId, level = 3) {
       { desc: 'berjumlah 7', fav: 6, ans: '1/6', pairs: '(1,6),(2,5),(3,4),(4,3),(5,2),(6,1)' },
       { desc: 'kembar (angka sama)', fav: 6, ans: '1/6', pairs: '(1,1),(2,2),(3,3),(4,4),(5,5),(6,6)' },
       { desc: 'berjumlah kurang dari 4', fav: 3, ans: '1/12', pairs: '(1,1),(1,2),(2,1)' },
-      { desc: 'berjumlah 9', fav: 4, ans: '1/9', pairs: '(3,6),(4,5),(5,4),(6,3)' }
+      { desc: 'berjumlah lebih dari 10', fav: 3, ans: '1/12', pairs: '(5,6),(6,5),(6,6)' },
+      { desc: 'berjumlah 9', fav: 4, ans: '1/9', pairs: '(3,6),(4,5),(5,4),(6,3)' },
+      { desc: 'berjumlah 5', fav: 4, ans: '1/9', pairs: '(1,4),(2,3),(3,2),(4,1)' },
+      { desc: 'keduanya angka genap', fav: 9, ans: '1/4', pairs: '3 pilihan genap × 3 pilihan genap = 9' },
+      { desc: 'berjumlah 8', fav: 5, ans: '5/36', pairs: '(2,6),(3,5),(4,4),(5,3),(6,2)' }
     ]);
-    const { options, correct } = buildOptions(twoDice.ans, ['1/6', '1/12', '1/9', '1/18'].filter(x => x !== twoDice.ans));
+    const { options, correct } = buildOptions(twoDice.ans, ['1/6', '1/12', '1/9', '1/4', '5/36', '1/18'].filter(x => x !== twoDice.ans));
     return {
       text: `[Boss Lv.5] Dua dadu dilempar bersama (n(S) = 36). Berapa peluang muncul mata dadu ${twoDice.desc}?`,
       options, correct,
@@ -852,30 +918,35 @@ window.generateQuestion = function (islandId, level = 3) {
 
   // Aritmetika Sosial, Skala & Perbandingan (Level 1..5)
   if (lvl === 1) {
-    const unit = randInt(4, 9), q1 = randInt(2, 4), q2 = randInt(5, 8);
+    const unit = randInt(4, 15), q1 = randInt(2, 6);
+    let q2 = randInt(3, 12);
+    if (q2 === q1) q2++;
     const p1 = unit * q1, ans = unit * q2;
+    const item = pick(['botol madu', 'kotak kristal', 'lentera kapal', 'peta gulungan']);
     const { options, correct } = buildOptions(`${ans} Koin`, [`${ans + unit} Koin`, `${Math.max(5, ans - unit)} Koin`, `${p1 + q2} Koin`]);
     return {
-      text: `[Level 1] Harga ${q1} botol madu adalah ${p1} Koin. Berapakah harga ${q2} botol madu?`,
+      text: `[Level 1] Harga ${q1} ${item} adalah ${p1} Koin. Berapakah harga ${q2} ${item}?`,
       options, correct,
-      explanation: `Harga 1 botol = ${p1} ÷ ${q1} = ${unit} Koin → ${q2} botol = ${q2} × ${unit} = ${ans} Koin.`
+      explanation: `Harga 1 buah = ${p1} ÷ ${q1} = ${unit} Koin → ${q2} buah = ${q2} × ${unit} = ${ans} Koin.`
     };
   }
   if (lvl === 2) {
-    const [base, pct] = pick([[60, 10], [80, 25], [100, 20], [120, 25], [80, 50]]);
+    const base = randInt(3, 20) * 20;
+    const pct = pick([10, 15, 20, 25, 30, 40, 50]);
     const disc = (base * pct) / 100, ans = base - disc;
-    const { options, correct } = buildOptions(`${ans} Koin`, [`${disc} Koin`, `${ans + 10} Koin`, `${Math.max(10, ans - 10)} Koin`]);
+    const item = pick(['peta kompas', 'teropong emas', 'jubah petualang', 'perbekalan pulau']);
+    const { options, correct } = buildOptions(`${ans} Koin`, [`${disc} Koin`, `${ans + 10} Koin`, `${Math.max(5, ans - 10)} Koin`]);
     return {
-      text: `[Level 2] Harga peta kompas ${base} Koin didiskon ${pct}%. Berapa harga yang harus dibayar?`,
+      text: `[Level 2] Harga ${item} ${base} Koin didiskon ${pct}%. Berapa harga yang harus dibayar?`,
       options, correct,
       explanation: `Potongan ${pct}% × ${base} = ${disc}. Harga bayar = ${base} − ${disc} = ${ans} Koin.`
     };
   }
   if (lvl === 3) {
-    const kmPerCm = pick([2, 3, 4, 5, 10]);
+    const kmPerCm = randInt(2, 12);
     const scaleDen = kmPerCm * 100000;
-    const cm = randInt(3, 8), ansKm = cm * kmPerCm;
-    const { options, correct } = buildOptions(`${ansKm} km`, [`${ansKm * 10} km`, `${Math.max(1, ansKm / 2)} km`, `${cm + kmPerCm} km`]);
+    const cm = randInt(2, 14), ansKm = cm * kmPerCm;
+    const { options, correct } = buildOptions(`${ansKm} km`, [`${ansKm * 10} km`, `${Math.max(1, Math.round(ansKm / 2))} km`, `${cm + kmPerCm} km`]);
     return {
       text: `[Level 3] Jarak 2 pulau pada peta berskala 1 : ${scaleDen.toLocaleString('id-ID')} adalah ${cm} cm. Jarak sebenarnya adalah...`,
       options, correct,
@@ -883,21 +954,33 @@ window.generateQuestion = function (islandId, level = 3) {
     };
   }
   if (lvl === 4) {
-    const [buy, pct] = pick([[50, 20], [80, 25], [100, 15], [200, 10], [40, 25]]);
-    const sell = buy + (buy * pct) / 100;
-    const { options, correct } = buildOptions(`${pct}%`, [`${pct + 5}%`, `${Math.max(5, pct - 5)}%`, `${sell - buy}%`]);
+    const buy = pick([40, 50, 60, 80, 100, 120, 160, 200]);
+    const pct = pick([10, 15, 20, 25, 30, 40]);
+    const isProfit = Math.random() > 0.35;
+    const delta = Math.round((buy * pct) / 100);
+    const sell = isProfit ? (buy + delta) : (buy - delta);
+    const { options, correct } = buildOptions(`${pct}%`, [`${pct + 5}%`, `${Math.max(5, pct - 5)}%`, `${delta}%`]);
     return {
-      text: `[Level 4] Pedagang membeli barang seharga ${buy} Koin lalu menjualnya ${sell} Koin. Persentase keuntungannya adalah...`,
+      text: `[Level 4] Pedagang membeli barang seharga ${buy} Koin lalu menjualnya ${sell} Koin. Persentase ${isProfit ? 'keuntungannya' : 'kerugiannya'} adalah...`,
       options, correct,
-      explanation: `Untung = ${sell - buy}. %Untung = (${sell - buy} / ${buy}) × 100% = ${pct}%.`
+      explanation: `${isProfit ? 'Untung' : 'Rugi'} = ${delta}. Persentase = (${delta} / ${buy}) × 100% = ${pct}%.`
     };
   }
   // Level 5 Boss: Inverse proportion (workers vs days)
-  const [w1, d1, w2, d2] = pick([[4, 15, 6, 10], [6, 12, 8, 9], [5, 16, 10, 8], [8, 15, 12, 10]]);
+  const [w1, d1, w2, d2] = pick([
+    [4, 15, 6, 10], [6, 12, 8, 9], [5, 16, 10, 8], [8, 15, 12, 10],
+    [3, 20, 5, 12], [4, 18, 9, 8], [6, 10, 15, 4], [10, 12, 8, 15], [9, 16, 12, 12]
+  ]);
   const { options, correct } = buildOptions(`${d2} hari`, [`${Math.round((d1 * w2) / w1)} hari`, `${d2 + 3} hari`, `${Math.max(2, d2 - 2)} hari`]);
   return {
     text: `[Boss Lv.5] Pembangunan dermaga selesai dalam ${d1} hari oleh ${w1} pekerja. Jika pekerja ditambah menjadi ${w2} orang, berapa hari selesainya?`,
     options, correct,
     explanation: `Perbandingan berbalik nilai: (${w1} × ${d1}) ÷ ${w2} = ${w1 * d1} ÷ ${w2} = ${d2} hari.`
   };
+}
+
+window.generateQuestion = function (islandId, level) {
+  const q = generateQuestionCore(islandId, level);
+  if (q && !q.topic) q.topic = islandId;
+  return q;
 };

@@ -2,19 +2,21 @@
 // MathQuest: Ular Tangga Matematika, Arena Duel, Kota & Kalkulator
 // ═══════════════════════════════════════════════════════════════════
 
-// ── 1. ULAR TANGGA MATEMATIKA (30-Tile Board Game + Hop Animation) ─
+// ── 1. ULAR TANGGA MATEMATIKA (30-Tile Board + Hop + Duel Arena) ──
 let snakesState = {
   runId: 0,
+  mode: 'bot', // 'bot' | 'pvp2' | 'solo'
   vsBot: true,
-  turn: 'player', // 'player' | 'bot'
+  p2Name: 'Pemain 2',
+  turn: 'player', // 'player' | 'bot' (slot 'bot' = P2 saat mode 'pvp2')
   playerPos: 1,
   botPos: 1,
   dice: 1,
   rolling: false,
   movingWho: null, // 'player' | 'bot' | null
   steppingTile: 0,
-  log: 'Lempar dadu untuk memulai perjalanan menuju Petak 30!',
-  pendingChallenge: null, // { type: 'ladder'|'snake', from, to, q }
+  log: 'Lempar dadu 3D untuk memulai perjalanan menuju Petak 100!',
+  pendingChallenge: null, // { type: 'ladder'|'snake'|'duel', who, from, to, q, ... }
   winner: null
 };
 let snakesSpinIv = null;
@@ -27,13 +29,18 @@ function stopSnakesTimers() {
   snakesState.rolling = false;
   snakesState.movingWho = null;
   snakesState.steppingTile = 0;
+  if (typeof stopDuelCanvas === 'function') stopDuelCanvas();
 }
 
-function resetSnakes(vsBot = snakesState.vsBot) {
+function resetSnakes(modeOrBool = snakesState.mode) {
   stopSnakesTimers();
+  const mode = modeOrBool === true ? 'bot' : (modeOrBool === false ? 'solo' : (modeOrBool || 'bot'));
+  const prevP2 = snakesState.p2Name || 'Pemain 2';
   snakesState = {
     runId: snakesState.runId + 1,
-    vsBot,
+    mode,
+    vsBot: mode !== 'solo',
+    p2Name: prevP2,
     turn: 'player',
     playerPos: 1,
     botPos: 1,
@@ -41,77 +48,137 @@ function resetSnakes(vsBot = snakesState.vsBot) {
     rolling: false,
     movingWho: null,
     steppingTile: 0,
-    log: 'Lempar dadu untuk memulai perjalanan menuju Petak 30!',
+    log: mode === 'pvp2'
+      ? `⚔️ Mode Duel 2 Pemain aktif! Giliran ${state.name || 'Pemain 1'} melempar dadu lebih dulu.`
+      : 'Lempar dadu untuk memulai perjalanan menuju Petak 30!',
     pendingChallenge: null,
     winner: null
   };
   if (typeof render === 'function') render();
 }
 
+function snakesActorLabel(who) {
+  if (who === 'player') return state.name || 'Kamu';
+  return snakesState.mode === 'pvp2' ? (snakesState.p2Name || 'Pemain 2') : 'Bot Penjelajah';
+}
+
+const SNAKES_MAX = () => Number((GAME_DATA.snakesBoard && GAME_DATA.snakesBoard.size) || 100);
+const DIE_ANGLES = {
+  1: 'rotateX(0deg) rotateY(0deg)',
+  2: 'rotateX(-90deg) rotateY(0deg)',
+  3: 'rotateX(0deg) rotateY(-90deg)',
+  4: 'rotateX(0deg) rotateY(90deg)',
+  5: 'rotateX(90deg) rotateY(0deg)',
+  6: 'rotateX(0deg) rotateY(180deg)'
+};
+const DIE_PIPS = {
+  1: [4],
+  2: [0, 8],
+  3: [0, 4, 8],
+  4: [0, 2, 6, 8],
+  5: [0, 2, 4, 6, 8],
+  6: [0, 2, 3, 5, 6, 8]
+};
+
+function renderDiceFaceHtml(n) {
+  const on = new Set(DIE_PIPS[n] || []);
+  let cells = '';
+  for (let i = 0; i < 9; i++) {
+    cells += on.has(i) ? `<span class="dice3d-pip ${n === 1 ? 'red' : ''}"></span>` : '<span></span>';
+  }
+  return `<div class="dice3d-face f${n}">${cells}</div>`;
+}
+
+function renderDice3D(val, rolling) {
+  const rot = DIE_ANGLES[val] || DIE_ANGLES[1];
+  return `
+    <div class="dice3d-scene ${rolling ? 'rolling' : ''}" aria-label="Dadu 3D bernilai ${val}">
+      <div class="dice3d-shadow"></div>
+      <div class="dice3d-tilt">
+        <div class="dice3d-cube ${rolling ? 'rolling' : ''}" style="${rolling ? '' : `transform:${rot}`}">
+          ${[1, 2, 3, 4, 5, 6].map(renderDiceFaceHtml).join('')}
+        </div>
+      </div>
+    </div>`;
+}
+
 function tileCoords(tileNum) {
   const idx = tileNum - 1;
-  const rowFromBottom = Math.floor(idx / 6);
-  const colInRow = idx % 6;
-  const col = rowFromBottom % 2 === 0 ? colInRow : 5 - colInRow;
-  const rowFromTop = 4 - rowFromBottom;
+  const rowFromBottom = Math.floor(idx / 10);
+  const colInRow = idx % 10;
+  const col = rowFromBottom % 2 === 0 ? colInRow : 9 - colInRow;
+  const rowFromTop = 9 - rowFromBottom;
   return {
-    xPct: ((col + 0.5) / 6) * 100,
-    yPct: ((rowFromTop + 0.5) / 5) * 100
+    xPct: ((col + 0.5) / 10) * 100,
+    yPct: ((rowFromTop + 0.5) / 10) * 100
   };
 }
 
 function renderSnakesLadders() {
   const ss = snakesState;
   const cfg = GAME_DATA.snakesBoard;
+  const maxTile = SNAKES_MAX();
+  const duelTiles = cfg.duels || [];
+  const p1Tag = ss.mode === 'pvp2' ? 'P1' : 'KAMU';
+  const p2Tag = ss.mode === 'pvp2' ? 'P2' : 'BOT';
+  const p2Icon = ss.mode === 'pvp2' ? '🛡️' : '🤖';
 
-  // Build 30 cells top-to-bottom (rowFromTop 0..4)
+  // Build 100 cells (10x10 boustrophedon, top-left = 100)
   const cells = [];
-  for (let rTop = 0; rTop < 5; rTop++) {
-    const rBot = 4 - rTop;
-    for (let c = 0; c < 6; c++) {
-      const colInRow = rBot % 2 === 0 ? c : 5 - c;
-      const num = rBot * 6 + colInRow + 1;
+  for (let rTop = 0; rTop < 10; rTop++) {
+    const rBot = 9 - rTop;
+    for (let c = 0; c < 10; c++) {
+      const colInRow = rBot % 2 === 0 ? c : 9 - c;
+      const num = rBot * 10 + colInRow + 1;
       const hasLadder = cfg.ladders[num];
       const hasSnake = cfg.snakes[num];
+      const hasDuel = ss.mode !== 'solo' && duelTiles.includes(num);
       const hasTreasure = cfg.treasures.includes(num);
-      const isEnd = num === 30;
+      const isEnd = num === maxTile;
       const pHere = ss.playerPos === num;
-      const bHere = ss.vsBot && ss.botPos === num;
+      const bHere = ss.mode !== 'solo' && ss.botPos === num;
 
       let badge = '';
       if (isEnd) badge = '👑';
-      else if (hasLadder) badge = `🪜→${hasLadder}`;
-      else if (hasSnake) badge = `🐍→${hasSnake}`;
+      else if (hasLadder) badge = `🪜${hasLadder}`;
+      else if (hasSnake) badge = `🐍${hasSnake}`;
+      else if (hasDuel) badge = '⚔️';
       else if (hasTreasure) badge = '🪙';
 
       cells.push(`
-        <div class="sl-cell ${hasLadder ? 'is-ladder' : ''} ${hasSnake ? 'is-snake' : ''} ${isEnd ? 'is-goal' : ''} ${ss.steppingTile === num ? 'is-step' : ''}">
+        <div class="sl-cell ${hasLadder ? 'is-ladder' : ''} ${hasSnake ? 'is-snake' : ''} ${hasDuel ? 'is-duel' : ''} ${isEnd ? 'is-goal' : ''} ${ss.steppingTile === num ? 'is-step' : ''}">
           <span class="sl-num tnum">${num}</span>
           ${badge ? `<span class="sl-tag">${badge}</span>` : ''}
           <div class="sl-tokens">
-            ${pHere ? `<span class="sl-tok player ${ss.movingWho === 'player' ? 'hopping' : ''}" data-lbl="KAMU" title="Kamu">${state.avatarIcon}</span>` : ''}
-            ${bHere ? `<span class="sl-tok bot ${ss.movingWho === 'bot' ? 'hopping' : ''}" data-lbl="BOT" title="Bot Ksatria">🤖</span>` : ''}
+            ${pHere ? `<span class="sl-tok player ${ss.movingWho === 'player' ? 'hopping' : ''}" data-lbl="${p1Tag}" title="${esc(state.name)}">${state.avatarIcon}</span>` : ''}
+            ${bHere ? `<span class="sl-tok bot ${ss.movingWho === 'bot' ? 'hopping' : ''}" data-lbl="${p2Tag}" title="${esc(snakesActorLabel('bot'))}">${p2Icon}</span>` : ''}
           </div>
         </div>`);
     }
   }
 
-  // SVG connectors for Ladders & Snakes
+  // SVG connectors for Ladders & Snakes across 1000x1000 coordinate box
   const ladderSvg = Object.entries(cfg.ladders).map(([from, to]) => {
     const a = tileCoords(Number(from));
     const b = tileCoords(Number(to));
-    return `<line x1="${a.xPct * 6}" y1="${a.yPct * 5}" x2="${b.xPct * 6}" y2="${b.yPct * 5}" stroke="#16a34a" stroke-width="10" stroke-linecap="round" stroke-dasharray="10 8" opacity="0.65"/>`;
+    return `<line x1="${a.xPct * 10}" y1="${a.yPct * 10}" x2="${b.xPct * 10}" y2="${b.yPct * 10}" stroke="#16a34a" stroke-width="12" stroke-linecap="round" stroke-dasharray="14 10" opacity="0.58"/>`;
   }).join('');
 
   const snakeSvg = Object.entries(cfg.snakes).map(([from, to]) => {
     const a = tileCoords(Number(from));
     const b = tileCoords(Number(to));
-    const mx = (a.xPct * 6 + b.xPct * 6) / 2 + 24;
-    const my = (a.yPct * 5 + b.yPct * 5) / 2;
-    return `<path d="M ${a.xPct * 6} ${a.yPct * 5} Q ${mx} ${my} ${b.xPct * 6} ${b.yPct * 5}" fill="none" stroke="#dc2626" stroke-width="8" stroke-linecap="round" opacity="0.6"/>`;
+    const mx = (a.xPct * 10 + b.xPct * 10) / 2 + 34;
+    const my = (a.yPct * 10 + b.yPct * 10) / 2;
+    return `<path d="M ${a.xPct * 10} ${a.yPct * 10} Q ${mx} ${my} ${b.xPct * 10} ${b.yPct * 10}" fill="none" stroke="#dc2626" stroke-width="10" stroke-linecap="round" opacity="0.55"/>`;
   }).join('');
 
-  const diceFaces = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
+  const canRoll = !ss.rolling && !ss.movingWho && !ss.pendingChallenge && !ss.winner && (ss.turn === 'player' || ss.mode === 'pvp2');
+  let rollText = '🎲 Lempar Dadu!';
+  if (ss.winner) rollText = 'Selesai!';
+  else if (ss.rolling) rollText = 'Dadu Berputar 3D…';
+  else if (ss.movingWho) rollText = 'Melompat…';
+  else if (ss.mode === 'bot' && ss.turn === 'bot') rollText = '🤖 Giliran Bot…';
+  else if (ss.mode === 'pvp2') rollText = `🎲 Lempar (${ss.turn === 'player' ? 'P1' : 'P2'})!`;
 
   app().innerHTML = `
     <div class="wrap">
@@ -119,7 +186,7 @@ function renderSnakesLadders() {
       <div class="sl-layout">
         <div class="panel sl-board-panel">
           <div class="sl-board-wrap">
-            <svg class="sl-overlay-svg" viewBox="0 0 600 500" preserveAspectRatio="none">
+            <svg class="sl-overlay-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none">
               ${ladderSvg}
               ${snakeSvg}
             </svg>
@@ -128,56 +195,157 @@ function renderSnakesLadders() {
         </div>
 
         <aside class="panel sl-side">
-          <h2 class="gh wood" style="font-size:1.75rem">🎲 Ular Tangga</h2>
-          <p style="font-size:0.9rem;color:var(--ink-soft)">
-            Capai <b>Petak 30</b> lebih dulu! Mendarat di <b>Tangga (🪜)</b> dan jawab benar untuk naik; jawab benar di <b>Ular (🐍)</b> agar tidak meluncur turun!
+          <h2 class="gh wood" style="font-size:1.75rem;margin-bottom:2px">🎲 Ular Tangga 100</h2>
+          <p class="heading-sub" style="font-size:0.9rem;color:var(--ink-soft)">
+            Capai <b>Petak ${maxTile}</b> lebih dulu! Taklukkan <b>Tangga (🪜)</b>, hindari <b>Ular (🐍)</b>, dan menangkan <b>Duel (⚔️)</b> di petak arena atau saat bertemu lawan!
           </p>
 
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="gbtn gbtn-sm ${ss.vsBot ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes(true)">🤖 Lawan Bot</button>
-            <button class="gbtn gbtn-sm ${!ss.vsBot ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes(false)">🧭 Mode Solo</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="gbtn gbtn-sm ${ss.mode === 'bot' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes('bot')">🤖 Lawan Bot</button>
+            <button class="gbtn gbtn-sm ${ss.mode === 'pvp2' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes('pvp2')">⚔️ Duel 2P</button>
+            <button class="gbtn gbtn-sm ${ss.mode === 'solo' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes('solo')">🧭 Solo</button>
           </div>
 
           <div class="sl-status-box">
-            <div>${state.avatarIcon} <b>${esc(state.name)}</b>: Petak <b class="tnum">${ss.playerPos}/30</b></div>
-            ${ss.vsBot ? `<div>🤖 <b>Bot Penjelajah</b>: Petak <b class="tnum">${ss.botPos}/30</b></div>` : ''}
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <span>${state.avatarIcon} <b>${esc(state.name)}</b>: Petak <b class="tnum">${ss.playerPos}/${maxTile}</b></span>
+              ${ss.mode !== 'solo' && ss.turn === 'player' && !ss.winner ? '<span style="font-size:0.74rem;color:#15803d;font-weight:800">● Giliran</span>' : ''}
+            </div>
+            ${ss.mode !== 'solo' ? `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <span>${p2Icon} <b>${esc(snakesActorLabel('bot'))}</b>: Petak <b class="tnum">${ss.botPos}/${maxTile}</b></span>
+                ${ss.turn === 'bot' && !ss.winner ? '<span style="font-size:0.74rem;color:#b91c1c;font-weight:800">● Giliran</span>' : ''}
+              </div>` : ''}
           </div>
 
+          ${ss.mode === 'pvp2' && !ss.winner ? `
+            <div style="display:flex;gap:6px;align-items:center">
+              <label for="slP2Input" style="font-size:0.78rem;font-weight:700;color:#543211;white-space:nowrap">Nama P2:</label>
+              <input class="input-journal" id="slP2Input" maxlength="16" value="${esc(ss.p2Name)}"
+                placeholder="Pemain 2" style="padding:5px 9px;font-size:0.84rem;text-align:left"
+                oninput="snakesState.p2Name=this.value.slice(0,16)||'Pemain 2'">
+            </div>` : ''}
+
           <div class="sl-dice-area">
-            <div class="sl-dice ${ss.rolling ? 'spin' : ''}">${diceFaces[(ss.dice - 1) % 6]}</div>
+            ${renderDice3D(ss.dice, ss.rolling)}
             <button class="gbtn gbtn-gold gbtn-lg gbtn-full"
               onclick="rollSnakesDice()"
-              ${ss.rolling || ss.movingWho || ss.turn !== 'player' || ss.pendingChallenge || ss.winner ? 'disabled' : ''}>
-              ${ss.winner ? 'Selesai!' : (ss.rolling ? 'Mengocok…' : (ss.movingWho ? 'Melompat…' : '🎲 Lempar Dadu!'))}
+              ${canRoll ? '' : 'disabled'}>
+              ${rollText}
             </button>
           </div>
 
           <div class="sl-log">${ss.log}</div>
 
           ${ss.winner ? `
-            <button class="gbtn gbtn-green gbtn-full" onclick="resetSnakes(snakesState.vsBot)">🔄 Main Lagi</button>` : ''}
+            <button class="gbtn gbtn-green gbtn-full" onclick="resetSnakes(snakesState.mode)">🔄 Main Lagi</button>` : ''}
         </aside>
       </div>
 
       ${ss.pendingChallenge ? renderSnakesModal() : ''}
     </div>`;
+
+  if (ss.pendingChallenge && ss.pendingChallenge.type === 'duel') {
+    const ch = ss.pendingChallenge;
+    const isP1Attacker = ch.who === 'player';
+    syncDuelStageCanvas({
+      canvasId: 'snakesDuelCanvas',
+      page: 'snakes',
+      leftSrc: 'assets/fighter-hero.png',
+      rightSrc: ss.mode === 'pvp2' ? 'assets/fighter-hero.png' : 'assets/fighter-bulat.png',
+      leftName: isP1Attacker ? `🤠 ${state.name}` : `🛡️ ${snakesActorLabel('bot')}`,
+      rightName: isP1Attacker ? `${ss.mode === 'pvp2' ? '🛡️' : '🤖'} ${snakesActorLabel('bot')}` : `🤠 ${state.name}`,
+      leftEq: isP1Attacker ? (state.equipped || {}) : {},
+      rightEq: isP1Attacker ? {} : (state.equipped || {}),
+      doneState: ''
+    });
+  }
 }
 
 function renderSnakesModal() {
   const ch = snakesState.pendingChallenge;
+  if (ch.type === 'duel') {
+    const fighterName = snakesActorLabel(ch.who);
+    const oppName = ch.who === 'player' ? snakesActorLabel('bot') : snakesActorLabel('player');
+    let duelBody = '';
+    if (ch.phase === 'pick') {
+      duelBody = `
+        <p style="font-size:0.9rem;color:var(--ink-soft);margin:0">
+          ${ch.clashCollision
+            ? `<b>${esc(fighterName)}</b> berhadapan langsung dengan <b>${esc(oppName)}</b> di Petak ${ch.from}!`
+            : (ch.botInitiated
+                ? `🤖 <b>Bot Penjelajah</b> menantangmu Duel di Petak ${ch.from}! Menangkan duel agar Bot terdorong mundur!`
+                : `<b>${esc(fighterName)}</b> menginjak <b>Petak Arena Duel ${ch.from}</b> melawan <b>${esc(oppName)}</b>!`)}
+          Pilih jurus untuk mengadu kekuatan!
+        </p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px">
+          ${DUEL_MOVES.map(m => `
+            <button class="gbtn gbtn-gold gbtn-sm gbtn-full" onclick="pickSnakesDuelMove('${m.id}')">
+              ${m.icon} ${m.name}
+            </button>`).join('')}
+        </div>`;
+    } else if (ch.phase === 'answer') {
+      const q = ch.q;
+      duelBody = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <b style="color:#0f3f59;font-size:0.9rem">Jurus: ${ch.chosenMove.icon} ${ch.chosenMove.name} · Giliran ${esc(fighterName)}</b>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="gbtn gbtn-wood gbtn-sm" onclick="openCalcModal()">🧮 Kalkulator</button>
+            <button class="gbtn gbtn-wood gbtn-sm" onclick="openScratchpadModal('Duel Ular Tangga')">✏️ Kertas Hitung</button>
+          </div>
+        </div>
+        <div class="q-box">${formatMathHTML(q.text)}</div>
+        <div class="opts-grid">
+          ${q.options.map((opt, i) => `
+            <button class="opt-btn" onclick="submitSnakesDuelAnswer(${i})">
+              <span class="opt-key">${LABELS[i]}</span>
+              <span>${formatMathHTML(opt)}</span>
+            </button>`).join('')}
+        </div>`;
+    } else {
+      duelBody = `
+        <div class="explain-box ${ch.resultOk ? '' : 'wrong'}" style="text-align:center;font-weight:700">
+          ${esc(ch.resultNote || '⚔️ Pertarungan berlangsung!')}
+        </div>`;
+    }
+    return `
+      <div class="modal-backdrop">
+        <div class="panel modal-card" style="max-width:620px;gap:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <h2 style="font-family:var(--f-display);color:#b91c1c;font-size:1.42rem">
+              ⚔️ ${ch.clashCollision ? 'Tabrakan Duel!' : 'Duel Ular Tangga!'} (Petak ${ch.from})
+            </h2>
+            <span class="badge-pill" style="font-size:0.75rem">${esc(fighterName)} vs ${esc(oppName)}</span>
+          </div>
+          <div class="sl-duel-stage">
+            <canvas id="snakesDuelCanvas" width="800" height="265"></canvas>
+          </div>
+          ${duelBody}
+        </div>
+      </div>`;
+  }
+
   const q = ch.q;
   const isLadder = ch.type === 'ladder';
+  const whoName = snakesActorLabel(ch.who || 'player');
   return `
     <div class="modal-backdrop">
       <div class="panel modal-card" style="gap:12px">
         <h2 style="font-family:var(--f-display);color:${isLadder ? '#15803d' : '#b91c1c'};font-size:1.5rem">
-          ${isLadder ? `🪜 Tangga Menuju Petak ${ch.to}!` : `🐍 Serangan Ular di Petak ${ch.from}!`}
+          ${isLadder ? `🪜 ${esc(whoName)}: Tangga Menuju Petak ${ch.to}!` : `🐍 ${esc(whoName)}: Serangan Ular di Petak ${ch.from}!`}
         </h2>
         <p style="font-size:0.94rem">
           ${isLadder
             ? 'Jawab soal ini dengan BENAR untuk langsung memanjat tangga!'
-            : `Jawab dengan BENAR untuk bertahan, atau kamu meluncur turun ke Petak ${ch.to}!`}
+            : `Jawab dengan BENAR untuk bertahan, atau meluncur turun ke Petak ${ch.to}!`}
         </p>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-size:0.84rem;color:var(--ink-soft);font-weight:600">Gunakan alat bantu jika perlu:</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="gbtn gbtn-wood gbtn-sm" onclick="openCalcModal()">🧮 Kalkulator</button>
+            <button class="gbtn gbtn-wood gbtn-sm" onclick="openScratchpadModal('Ular Tangga')">✏️ Kertas Hitung</button>
+          </div>
+        </div>
         <div class="q-box">${formatMathHTML(q.text)}</div>
         <div class="opts-grid">
           ${q.options.map((opt, i) => `
@@ -191,176 +359,344 @@ function renderSnakesModal() {
 }
 
 function hopSnakesToken(who, fromPos, toPos, runId, onDone) {
-  let cur = fromPos;
-  if (cur >= toPos) {
+  const maxTile = SNAKES_MAX();
+  const goal = Math.max(1, Math.min(maxTile, toPos));
+  let cur = Math.max(1, Math.min(maxTile, fromPos));
+  if (cur === goal) {
     snakesState.movingWho = null;
     snakesState.steppingTile = 0;
     onDone();
     return;
   }
+  const step = goal > cur ? 1 : -1;
   const stepNext = () => {
     if (runId !== snakesState.runId || currentPage !== 'snakes') {
       snakesState.movingWho = null;
       snakesState.steppingTile = 0;
       return;
     }
-    cur++;
+    cur += step;
     snakesState.movingWho = who;
     snakesState.steppingTile = cur;
     if (who === 'player') snakesState.playerPos = cur;
     else snakesState.botPos = cur;
     audio.play('hop');
     render();
-    if (cur < toPos) {
-      snakesWaitTo = setTimeout(stepNext, 220);
+    if (cur !== goal && cur > 1 && cur < maxTile) {
+      snakesWaitTo = setTimeout(stepNext, 165);
     } else {
       snakesWaitTo = setTimeout(() => {
         if (runId !== snakesState.runId || currentPage !== 'snakes') return;
         snakesState.movingWho = null;
         snakesState.steppingTile = 0;
         onDone();
-      }, 240);
+      }, 200);
     }
   };
-  snakesWaitTo = setTimeout(stepNext, 140);
+  snakesWaitTo = setTimeout(stepNext, 110);
+}
+
+function finishSnakesWin(who) {
+  const ss = snakesState;
+  const maxTile = SNAKES_MAX();
+  const isP1 = who === 'player';
+  ss.winner = who;
+  if (isP1) {
+    ss.log = `🎉 ${esc(state.name)} mencapai Petak ${maxTile} dan MENANG! (+150 Koin)`;
+    state.recordModePlay('snakesWins');
+    state.addCoins(150);
+    audio.play('victory');
+    createConfetti(42);
+  } else if (ss.mode === 'pvp2') {
+    ss.log = `🏆 ${esc(snakesActorLabel('bot'))} mencapai Petak ${maxTile} lebih dulu & MENANG! (+30 Koin partisipasi untuk ${esc(state.name)})`;
+    state.addCoins(30);
+    audio.play('victory');
+    createConfetti(36);
+  } else {
+    ss.log += `<br>🤖 Bot mencapai Petak ${maxTile} lebih dulu! Ayo balas di ronde berikutnya!`;
+    audio.play('wrong');
+  }
+  render();
+}
+
+function resolveSnakesLanding(who, target, roll, runId) {
+  const ss = snakesState;
+  const maxTile = SNAKES_MAX();
+  const cfg = GAME_DATA.snakesBoard;
+  const duelTiles = cfg.duels || [];
+  const actor = snakesActorLabel(who);
+  const otherPos = who === 'player' ? ss.botPos : ss.playerPos;
+
+  if (target === maxTile) return finishSnakesWin(who);
+
+  if (cfg.treasures.includes(target)) {
+    if (who === 'player') state.addCoins(25);
+    audio.play('coin');
+    ss.log = `🎲 ${esc(actor)} lempar ${roll} → Petak Harta Karun ${target}${who === 'player' ? ' (+25 Koin)' : ''}!`;
+  } else {
+    ss.log = `🎲 ${esc(actor)} lempar ${roll} → tiba di Petak ${target}.`;
+  }
+
+  if (cfg.ladders[target]) {
+    if (who === 'player' || ss.mode === 'pvp2') {
+      ss.pendingChallenge = { type: 'ladder', who, from: target, to: cfg.ladders[target], q: window.generateQuestion(rand(islands).id) };
+      render();
+      return;
+    }
+    const climbTo = Math.random() < 0.65 ? cfg.ladders[target] : target;
+    if (climbTo !== target) {
+      ss.log += `<br>🤖 Bot memanjat tangga ke Petak ${climbTo}!`;
+      return hopSnakesToken('bot', target, climbTo, runId, () => advanceSnakesTurn('bot', runId));
+    }
+    return advanceSnakesTurn('bot', runId);
+  }
+
+  if (cfg.snakes[target]) {
+    if (who === 'player' || ss.mode === 'pvp2') {
+      ss.pendingChallenge = { type: 'snake', who, from: target, to: cfg.snakes[target], q: window.generateQuestion(rand(islands).id) };
+      render();
+      return;
+    }
+    if (Math.random() < 0.55) {
+      const slipTo = cfg.snakes[target];
+      ss.log += `<br>🤖 Bot tergelincir ular ke Petak ${slipTo}!`;
+      return hopSnakesToken('bot', target, slipTo, runId, () => advanceSnakesTurn('bot', runId));
+    }
+    return advanceSnakesTurn('bot', runId);
+  }
+
+  const isCollision = ss.mode !== 'solo' && target === otherPos && target > 1 && target < maxTile;
+  const isDuelTile = ss.mode !== 'solo' && duelTiles.includes(target);
+  if (isCollision || isDuelTile) {
+    const botInit = ss.mode === 'bot' && who === 'bot';
+    const fighterWho = botInit ? 'player' : who;
+    const nextTurn = botInit ? 'player' : (ss.mode === 'solo' ? 'player' : (who === 'player' ? 'bot' : 'player'));
+    ss.pendingChallenge = {
+      type: 'duel',
+      who: fighterWho,
+      botInitiated: botInit,
+      nextTurn,
+      from: target,
+      clashCollision: isCollision,
+      phase: 'pick',
+      q: window.generateQuestion(rand(islands).id),
+      chosenMove: null,
+      oppMove: rand(DUEL_MOVES),
+      resultOk: false,
+      resultNote: ''
+    };
+    audio.play('slash');
+    render();
+    return;
+  }
+
+  advanceSnakesTurn(who, runId);
 }
 
 function rollSnakesDice() {
-  if (snakesState.rolling || snakesState.movingWho || snakesState.turn !== 'player' || snakesState.winner || snakesState.pendingChallenge) return;
-  const runId = snakesState.runId;
+  const ss = snakesState;
+  const maxTile = SNAKES_MAX();
+  if (ss.rolling || ss.movingWho || ss.winner || ss.pendingChallenge) return;
+  if (ss.turn !== 'player' && ss.mode !== 'pvp2') return;
+  const activeWho = ss.mode === 'pvp2' ? ss.turn : 'player';
+  if (ss.playerPos === 1 && ss.botPos === 1 && ss.turn === 'player') {
+    state.recordModePlay('snakes');
+    state.save('Ular Tangga 100');
+  }
+  const runId = ss.runId;
   if (snakesSpinIv) { clearInterval(snakesSpinIv); snakesSpinIv = null; }
-  snakesState.rolling = true;
+  ss.rolling = true;
   audio.play('click');
   render();
 
-  let ticks = 0;
   snakesSpinIv = setInterval(() => {
     if (runId !== snakesState.runId || currentPage !== 'snakes') {
       clearInterval(snakesSpinIv);
       snakesSpinIv = null;
+      return;
+    }
+    audio.play('hop');
+  }, 210);
+
+  snakesWaitTo = setTimeout(() => {
+    clearInterval(snakesSpinIv);
+    snakesSpinIv = null;
+    if (runId !== snakesState.runId || currentPage !== 'snakes') {
       snakesState.rolling = false;
       return;
     }
-    snakesState.dice = Math.floor(Math.random() * 6) + 1;
+    const roll = Math.floor(Math.random() * 6) + 1;
+    snakesState.rolling = false;
+    snakesState.dice = roll;
+    const startPos = activeWho === 'player' ? snakesState.playerPos : snakesState.botPos;
+    const target = Math.min(maxTile, startPos + roll);
+    snakesState.log = `🎲 ${esc(snakesActorLabel(activeWho))} melempar dadu 3D → angka <b>${roll}</b>! Melompat ke Petak ${target}…`;
+    audio.play('coin');
     render();
-    if (++ticks >= 4) {
-      clearInterval(snakesSpinIv);
-      snakesSpinIv = null;
-      const roll = Math.floor(Math.random() * 6) + 1;
-      snakesState.dice = roll;
-      snakesState.rolling = false;
-      const startPos = snakesState.playerPos;
-      const target = Math.min(30, startPos + roll);
-      snakesState.log = `🎲 Dadu ${roll}! Kamu melompat ${target - startPos} petak menuju Petak ${target}…`;
-      render();
 
-      hopSnakesToken('player', startPos, target, runId, () => {
+    snakesWaitTo = setTimeout(() => {
+      if (runId !== snakesState.runId || currentPage !== 'snakes') return;
+      hopSnakesToken(activeWho, startPos, target, runId, () => {
         if (runId !== snakesState.runId || currentPage !== 'snakes') return;
-        const cfg = GAME_DATA.snakesBoard;
-        if (target === 30) {
-          snakesState.winner = 'player';
-          snakesState.log = `🎉 Dadu ${roll}! Kamu mencapai Petak 30 dan MENANG! (+120 Koin)`;
-          state.addCoins(120);
-          audio.play('victory');
-          createConfetti(42);
-          render();
-          return;
-        }
-        if (cfg.treasures.includes(target)) {
-          state.addCoins(25);
-          audio.play('coin');
-          snakesState.log = `🎲 Dadu ${roll}! Mendarat di Petak Harta Karun ${target} (+25 Koin)!`;
-        } else {
-          snakesState.log = `🎲 Dadu ${roll}! Kamu tiba di Petak ${target}.`;
-        }
-        if (cfg.ladders[target]) {
-          const islId = rand(islands).id;
-          snakesState.pendingChallenge = { type: 'ladder', from: target, to: cfg.ladders[target], q: window.generateQuestion(islId) };
-          render();
-          return;
-        }
-        if (cfg.snakes[target]) {
-          const islId = rand(islands).id;
-          snakesState.pendingChallenge = { type: 'snake', from: target, to: cfg.snakes[target], q: window.generateQuestion(islId) };
-          render();
-          return;
-        }
-        endPlayerSnakesTurn(runId);
+        resolveSnakesLanding(activeWho, target, roll, runId);
       });
-    }
-  }, 85);
+    }, 420);
+  }, 850);
+}
+
+function pickSnakesDuelMove(moveId) {
+  const ch = snakesState.pendingChallenge;
+  if (!ch || ch.type !== 'duel' || ch.phase !== 'pick') return;
+  ch.chosenMove = DUEL_MOVES.find(m => m.id === moveId) || DUEL_MOVES[0];
+  ch.oppMove = rand(DUEL_MOVES);
+  ch.phase = 'answer';
+  audio.play('click');
+  render();
+}
+
+function submitSnakesDuelAnswer(idx) {
+  const ss = snakesState;
+  const maxTile = SNAKES_MAX();
+  const ch = ss.pendingChallenge;
+  if (!ch || ch.type !== 'duel' || ch.phase !== 'answer' || ss.movingWho || ss.winner) return;
+  const runId = ss.runId;
+  const fighterWho = ch.who || 'player';
+  const oppWho = fighterWho === 'player' ? 'bot' : 'player';
+  const ok = idx === ch.q.correct;
+
+  if (fighterWho === 'player') {
+    state.totalAnswered++;
+    state.recordTopicAnswer(ch.q?.topic, ok);
+    if (ok) state.totalCorrect++;
+  }
+
+  const winMove = ch.chosenMove && ch.chosenMove.beats === ch.oppMove.id;
+  const sameMove = ch.chosenMove && ch.chosenMove.id === ch.oppMove.id;
+  const pDmg = ok ? (winMove ? 12 : (sameMove ? 7 : 5)) : 0;
+  const bDmg = ok ? 0 : 10;
+  const selfStep = ok ? (winMove ? 3 : 2) : -2;
+  const oppStep = ok ? (winMove ? -3 : -1) : 0;
+  const coinsWon = ok && fighterWho === 'player' ? (winMove ? 35 : 25) : 0;
+  if (coinsWon > 0) state.addCoins(coinsWon);
+
+  ch.phase = 'clash';
+  ch.resultOk = ok;
+  ch.resultNote = ok
+    ? `⚡ MENANG DUEL! ${esc(snakesActorLabel(fighterWho))} maju +${selfStep} petak & ${esc(snakesActorLabel(oppWho))} mundur ${oppStep} petak!${coinsWon ? ` (+${coinsWon} Koin)` : ''}`
+    : `💥 KALAH DUEL! (${ch.q.explanation}) ${esc(snakesActorLabel(fighterWho))} terdorong mundur 2 petak!`;
+
+  triggerDuelClash(pDmg, bDmg, ch.chosenMove.id, ch.oppMove.id);
+  audio.play(ok ? 'slash' : 'shield');
+  setTimeout(() => audio.play(ok ? 'clash' : 'wrong'), 360);
+  if (ok) createConfetti(18);
+  state.save('Duel Ular Tangga');
+  render();
+
+  snakesWaitTo = setTimeout(() => {
+    if (runId !== ss.runId || currentPage !== 'snakes') return;
+    stopDuelCanvas();
+    ss.pendingChallenge = null;
+    ss.log = `⚔️ ${ch.resultNote}`;
+
+    const curSelf = fighterWho === 'player' ? ss.playerPos : ss.botPos;
+    const curOpp = oppWho === 'player' ? ss.playerPos : ss.botPos;
+    const nextSelf = Math.max(1, Math.min(maxTile, curSelf + selfStep));
+    const nextOpp = Math.max(1, Math.min(maxTile, curOpp + oppStep));
+
+    if (oppWho === 'player') ss.playerPos = nextOpp;
+    else ss.botPos = nextOpp;
+
+    hopSnakesToken(fighterWho, curSelf, nextSelf, runId, () => {
+      if (runId !== ss.runId || currentPage !== 'snakes') return;
+      if (nextSelf === maxTile) return finishSnakesWin(fighterWho);
+      advanceSnakesTurn(fighterWho, runId, ch.nextTurn);
+    });
+  }, 1350);
 }
 
 function answerSnakesChallenge(idx) {
-  const ch = snakesState.pendingChallenge;
-  if (!ch || snakesState.movingWho || snakesState.winner) return;
-  const runId = snakesState.runId;
+  const ss = snakesState;
+  const ch = ss.pendingChallenge;
+  if (!ch || ch.type === 'duel' || ss.movingWho || ss.winner) return;
+  const runId = ss.runId;
+  const who = ch.who || 'player';
+  const actor = snakesActorLabel(who);
   const ok = idx === ch.q.correct;
-  snakesState.pendingChallenge = null;
+  ss.pendingChallenge = null;
 
-  state.totalAnswered++;
+  if (who === 'player') {
+    state.totalAnswered++;
+    state.recordTopicAnswer(ch.q?.topic, ok);
+    if (ok) state.totalCorrect++;
+  }
   if (ok) {
-    state.totalCorrect++;
     audio.play('correct');
     createConfetti(18);
     if (ch.type === 'ladder') {
-      snakesState.playerPos = ch.to;
-      state.addCoins(30);
-      snakesState.log = `✅ Benar! Kamu memanjat tangga ke Petak ${ch.to}! (+30 Koin)`;
+      if (who === 'player') ss.playerPos = ch.to;
+      else ss.botPos = ch.to;
+      if (who === 'player') state.addCoins(30);
+      ss.log = `✅ Benar! ${esc(actor)} memanjat tangga ke Petak ${ch.to}!${who === 'player' ? ' (+30 Koin)' : ''}`;
     } else {
-      state.addCoins(20);
-      snakesState.log = `✅ Tangkisan sukses! Kamu tetap aman di Petak ${ch.from}! (+20 Koin)`;
+      if (who === 'player') state.addCoins(20);
+      ss.log = `✅ Tangkisan sukses! ${esc(actor)} tetap aman di Petak ${ch.from}!${who === 'player' ? ' (+20 Koin)' : ''}`;
     }
   } else {
     audio.play('wrong');
     if (ch.type === 'ladder') {
-      snakesState.log = `❌ Kurang tepat (${ch.q.explanation}). Gagal memanjat, tetap di Petak ${ch.from}.`;
+      ss.log = `❌ Kurang tepat (${ch.q.explanation}). ${esc(actor)} gagal memanjat, tetap di Petak ${ch.from}.`;
     } else {
-      snakesState.playerPos = ch.to;
-      snakesState.log = `❌ Meleset (${ch.q.explanation}). Kamu meluncur ke Petak ${ch.to}!`;
+      if (who === 'player') ss.playerPos = ch.to;
+      else ss.botPos = ch.to;
+      ss.log = `❌ Meleset (${ch.q.explanation}). ${esc(actor)} meluncur ke Petak ${ch.to}!`;
     }
   }
   state.save();
-  endPlayerSnakesTurn(runId);
+  advanceSnakesTurn(who, runId);
 }
 
-function endPlayerSnakesTurn(runId = snakesState.runId) {
-  if (!snakesState.vsBot || snakesState.winner) {
+function advanceSnakesTurn(justMovedWho, runId = snakesState.runId, forcedNextTurn = '') {
+  const ss = snakesState;
+  const maxTile = SNAKES_MAX();
+  if (ss.mode === 'solo' || ss.winner) {
+    ss.turn = 'player';
     render();
     return;
   }
-  snakesState.turn = 'bot';
+  if (ss.mode === 'pvp2') {
+    ss.turn = forcedNextTurn || (justMovedWho === 'player' ? 'bot' : 'player');
+    render();
+    return;
+  }
+  // mode === 'bot'
+  if (forcedNextTurn === 'player' || justMovedWho === 'bot') {
+    ss.turn = 'player';
+    render();
+    return;
+  }
+  ss.turn = 'bot';
+  ss.rolling = true;
   render();
 
   snakesWaitTo = setTimeout(() => {
-    if (runId !== snakesState.runId || currentPage !== 'snakes') return;
+    if (runId !== ss.runId || currentPage !== 'snakes') {
+      ss.rolling = false;
+      return;
+    }
     const bRoll = Math.floor(Math.random() * 6) + 1;
-    const bStart = snakesState.botPos;
-    const bLand = Math.min(30, bStart + bRoll);
-    hopSnakesToken('bot', bStart, bLand, runId, () => {
-      if (runId !== snakesState.runId || currentPage !== 'snakes') return;
-      const cfg = GAME_DATA.snakesBoard;
-      let bFinal = bLand;
-      let note = `🤖 Bot melempar dadu ${bRoll} → Petak ${bLand}.`;
-      if (cfg.ladders[bLand] && Math.random() < 0.65) {
-        bFinal = cfg.ladders[bLand];
-        note = `🤖 Bot melempar ${bRoll} dan memanjat tangga ke Petak ${bFinal}!`;
-      } else if (cfg.snakes[bLand] && Math.random() < 0.55) {
-        bFinal = cfg.snakes[bLand];
-        note = `🤖 Bot melempar ${bRoll} lalu tergelincir ular ke Petak ${bFinal}!`;
-      }
-      snakesState.botPos = bFinal;
-      snakesState.log = `${snakesState.log}<br>${note}`;
-      if (bFinal === 30) {
-        snakesState.winner = 'bot';
-        snakesState.log += '<br>🤖 Bot mencapai Petak 30 lebih dulu! Ayo balas di ronde berikutnya!';
-        audio.play('wrong');
-      } else {
-        snakesState.turn = 'player';
-      }
-      render();
-    });
-  }, 420);
+    ss.rolling = false;
+    ss.dice = bRoll;
+    render();
+    snakesWaitTo = setTimeout(() => {
+      if (runId !== ss.runId || currentPage !== 'snakes') return;
+      const bStart = ss.botPos;
+      const bLand = Math.min(maxTile, bStart + bRoll);
+      hopSnakesToken('bot', bStart, bLand, runId, () => {
+        if (runId !== ss.runId || currentPage !== 'snakes') return;
+        resolveSnakesLanding('bot', bLand, bRoll, runId);
+      });
+    }, 340);
+  }, 620);
 }
 
 // ── 2. ARENA DUEL STRATEGI (Bot Guru & Duel Cepat 1v1 Room) ───────
@@ -429,13 +765,15 @@ function triggerDuelClash(pDmg, bDmg, pMove = 'lurus', bMove = 'lurus') {
 
 function syncDuelStageCanvas(cfg) {
   Object.assign(duelAnim, cfg);
-  const canvas = $('#duelCanvas');
+  const cvId = cfg.canvasId || 'duelCanvas';
+  const reqPage = cfg.page || 'duel';
+  const canvas = document.getElementById(cvId);
   if (!canvas) return;
   stopDuelCanvas();
   let lastTs = performance.now();
   const loop = now => {
-    const cv = $('#duelCanvas');
-    if (!cv || currentPage !== 'duel') { duelAnim.rafId = null; return; }
+    const cv = document.getElementById(cvId);
+    if (!cv || currentPage !== reqPage) { duelAnim.rafId = null; return; }
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
     lastTs = now;
     drawDuelStage(cv, now, dt);
@@ -1020,7 +1358,13 @@ function renderDuel() {
   } else if (ds.phase === 'answer') {
     const q = ds.q;
     bodyHtml = `
-      <div style="font-weight:700;color:#0f3f59">Jurus Dipilih: ${ds.chosenMove.icon} ${ds.chosenMove.name} — Jawab soal untuk menyerang!</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div style="font-weight:700;color:#0f3f59">Jurus Dipilih: ${ds.chosenMove.icon} ${ds.chosenMove.name} — Jawab soal untuk menyerang!</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="gbtn gbtn-wood gbtn-sm" onclick="openCalcModal()">🧮 Kalkulator</button>
+          <button class="gbtn gbtn-wood gbtn-sm" onclick="openScratchpadModal('Arena Duel')">✏️ Kertas Hitung</button>
+        </div>
+      </div>
       <div class="q-box">${formatMathHTML(q.text)}</div>
       <div class="opts-grid">
         ${q.options.map((opt, i) => `
@@ -1120,6 +1464,7 @@ function submitDuelAnswer(idx) {
   const bOk = Math.random() < ds.bot.accuracy;
 
   state.totalAnswered++;
+  state.recordTopicAnswer(ds.q?.topic, pOk);
   if (pOk) state.totalCorrect++;
   state.save();
 
@@ -1157,6 +1502,7 @@ function submitDuelAnswer(idx) {
       ds.phase = 'done';
       const won = ds.bHP <= 0 || (ds.round > ds.maxRounds && ds.pHP >= ds.bHP);
       if (won) {
+        state.recordModePlay('duelWins');
         state.addCoins(ds.bot.reward);
         ds.roundMsg += ` Kamu menang duel & mendapat +${ds.bot.reward} Koin!`;
         if (currentPage === 'duel') {
@@ -1210,6 +1556,8 @@ function renderPvpDuelArena(md) {
             <button class="gbtn gbtn-sm ${pvpState.chosenMove === m.id ? 'gbtn-gold' : 'gbtn-wood'}" onclick="pvpState.chosenMove='${m.id}';audio.play('click');renderDuel()">
               ${m.icon} ${m.name}
             </button>`).join('')}
+          <button class="gbtn gbtn-wood gbtn-sm" onclick="openCalcModal()">🧮</button>
+          <button class="gbtn gbtn-wood gbtn-sm" onclick="openScratchpadModal('Duel 1v1')">✏️ Hitung</button>
         </div>
       </div>
       <div class="q-box">${formatMathHTML(md.question.text)}</div>
@@ -1329,6 +1677,8 @@ let owMoveDirty = false;
 let owKeyBound = false;
 let renderedOwMode = '';
 let owTopicChoice = 'all';
+let owQuizCount = 10;
+let owQuizDiff = 'mixed';
 let worldPollTimer = null;
 let worldQuizClient = {
   startedAt: 0, topic: 'all', questions: [], idx: 0,
@@ -1676,8 +2026,14 @@ async function renderTown() {
   if (state.role === 'teacher') {
     try {
       const d = await mqApi.worldRooms(state.name);
-      if (d && d.ok) worldState.teacherRooms = d.rooms || [];
-    } catch { worldState.teacherRooms = []; }
+      if (d && d.ok) {
+        worldState.teacherRooms = d.rooms || [];
+        worldState.autoCleaned = d.autoCleaned || [];
+      }
+    } catch {
+      worldState.teacherRooms = [];
+      worldState.autoCleaned = [];
+    }
   }
   renderTownRoomGate();
 }
@@ -1686,6 +2042,7 @@ function renderTownRoomGate() {
   stopWorldSync();
   const isTeacher = state.role === 'teacher';
   const prevRooms = worldState.teacherRooms || [];
+  const autoCleaned = worldState.autoCleaned || [];
 
   app().innerHTML = `
     <div class="wrap">
@@ -1700,6 +2057,7 @@ function renderTownRoomGate() {
             : 'Masukkan <b>Kode Room</b> yang dibagikan oleh Gurumu untuk bergabung bersama teman sekelas.'}
         </p>
 
+        ${isTeacher && autoCleaned.length ? `<div style="padding:8px 12px;border-radius:10px;background:#ecfdf5;border:2px solid #86efac;color:#166534;font-weight:700;font-size:0.84rem">🧹 ${autoCleaned.length} room lama (&gt;24 jam tidak aktif) dibersihkan otomatis agar database tetap ringan.</div>` : ''}
         ${worldState.blockedReason ? `<div style="padding:9px 12px;border-radius:10px;background:#fee2e2;border:2px solid #dc2626;color:#991b1b;font-weight:700">${esc(worldState.blockedReason)}</div>` : ''}
 
         <form style="display:grid;gap:10px" onsubmit="event.preventDefault();submitRoomGateJoin()">
@@ -1752,7 +2110,13 @@ async function teacherDeleteRoom(code, confirmed = false) {
     localStorage.setItem('mq_offline_rooms', JSON.stringify(rooms));
   } catch {}
   if (worldState.joined && worldState.roomCode === code) {
-    leaveOpenWorldRoom();
+    stopWorldSync();
+    worldState.joined = false;
+    worldState.roomCode = '';
+    worldState.players = {};
+    worldState.blockedReason = '';
+    try { localStorage.removeItem('mq_ow_room'); } catch {}
+    renderTown();
   } else {
     renderTown();
   }
@@ -1783,7 +2147,7 @@ function renderTownShell() {
         <section class="panel" style="display:grid;gap:12px">
           <div class="ow-header-top">
             <div style="flex:1;min-width:240px">
-              <h2 class="gh wood" style="font-size:1.45rem;margin-bottom:2px">🌍 Open World: Ruang Tunggu Kuis</h2>
+              <h2 class="gh wood" style="font-size:1.45rem;margin-bottom:10px">🌍 Open World: Ruang Tunggu Kuis</h2>
               <div class="ow-room-actions">
                 <span class="ow-room-badge tnum" id="owRoomBadge">🔑 Kode Room: ${esc(worldState.roomCode)}</span>
                 <button class="gbtn gbtn-gold gbtn-sm" id="owCopyBtn" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="copyRoomCode()">📋 Salin</button>
@@ -1827,6 +2191,20 @@ function renderTownShell() {
                 ${Object.entries(QUIZ_TOPIC_LABELS).map(([k, lbl]) => `
                   <option value="${k}" ${owTopicChoice === k ? 'selected' : ''}>${lbl}</option>`).join('')}
               </select>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+                <select class="input-journal" id="owQuizCount" onchange="owQuizCount=Number(this.value)||10" style="padding:6px 8px;font-size:0.82rem;text-align:left">
+                  <option value="8" ${owQuizCount === 8 ? 'selected' : ''}>8 Soal</option>
+                  <option value="10" ${owQuizCount === 10 ? 'selected' : ''}>10 Soal (Acak)</option>
+                  <option value="15" ${owQuizCount === 15 ? 'selected' : ''}>15 Soal</option>
+                  <option value="20" ${owQuizCount === 20 ? 'selected' : ''}>20 Soal</option>
+                </select>
+                <select class="input-journal" id="owQuizDiff" onchange="owQuizDiff=this.value" style="padding:6px 8px;font-size:0.82rem;text-align:left">
+                  <option value="mixed" ${owQuizDiff === 'mixed' ? 'selected' : ''}>Campuran Lv 1–5</option>
+                  <option value="easy" ${owQuizDiff === 'easy' ? 'selected' : ''}>Dasar Lv 1–2</option>
+                  <option value="mid" ${owQuizDiff === 'mid' ? 'selected' : ''}>Menengah Lv 3–4</option>
+                  <option value="hard" ${owQuizDiff === 'hard' ? 'selected' : ''}>HOTS Lv 4–5</option>
+                </select>
+              </div>
               <button class="gbtn gbtn-green gbtn-full" id="owStartQuizBtn" onclick="teacherStartFinalQuiz()">
                 <span>🚀 Mulai Kuis Materi Akhir (<b id="owReadyCount">${worldState.studentCount}</b> Siswa)!</span>
               </button>
@@ -2523,6 +2901,7 @@ function renderQuizStudentStage() {
     if (!qz.savedReward) {
       qz.savedReward = true;
       const coinBonus = 25 + qz.correctCount * 15;
+      state.recordModePlay('owQuiz');
       state.addCoins(coinBonus);
       if (qz.correctCount === total) state.unlockBadge('perfect-mission');
       state.save('Selesai Kuis Materi Akhir');
@@ -2581,7 +2960,11 @@ function renderQuizStudentStage() {
     <div class="ow-quiz-stage">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <span class="badge-pill">📘 ${esc(topicName)} · Soal ${qz.idx + 1}/${total}</span>
-        <span class="hud-plate tnum">⭐ Skor: ${qz.score} · 🔥 Streak: ${qz.streak}</span>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <button class="gbtn gbtn-wood gbtn-sm" style="--h:32px;--cap:10px;font-size:0.78rem" onclick="openCalcModal()">🧮</button>
+          <button class="gbtn gbtn-wood gbtn-sm" style="--h:32px;--cap:10px;font-size:0.78rem" onclick="openScratchpadModal('Kuis Materi Akhir')">✏️ Hitung</button>
+          <span class="hud-plate tnum">⭐ Skor: ${qz.score} · 🔥 Streak: ${qz.streak}</span>
+        </div>
       </div>
       <div class="q-box">${formatMathHTML(q.text)}</div>
       <div class="opts-grid">
@@ -2618,6 +3001,7 @@ async function submitOwQuizAnswer(optIdx) {
   const isRight = optIdx === q.correct;
 
   state.totalAnswered++;
+  state.recordTopicAnswer(q?.topic, isRight);
   if (isRight) {
     state.totalCorrect++;
     state.currentStreak++;
@@ -2704,11 +3088,11 @@ function updateTeacherMonitorDOM() {
   const finishedCount = rows.filter(r => r.finished).length;
 
   box.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:4px">
       <h3 class="gh wood" style="font-size:1.5rem">📊 Monitor Live: Kuis Materi Akhir</h3>
       <span class="badge-pill tnum">${finishedCount}/${rows.length} Siswa Selesai</span>
     </div>
-    <p style="font-size:0.9rem;color:var(--ink-soft);font-weight:600">
+    <p class="heading-sub" style="font-size:0.9rem;color:var(--ink-soft);font-weight:600;margin-bottom:4px">
       Topik: <b>${esc(QUIZ_TOPIC_LABELS[qz.topic || 'all'] || 'Campuran')}</b> · Total Soal: <b>${totalQ}</b>
     </p>
     <div style="display:grid;gap:8px;max-height:360px;overflow-y:auto">
@@ -2814,17 +3198,68 @@ async function teacherWorldAction(action, value) {
 function teacherStartFinalQuiz() {
   if (state.role !== 'teacher') return;
   const topic = $('#owQuizTopic')?.value || owTopicChoice || 'all';
+  const count = Math.max(5, Math.min(20, Number($('#owQuizCount')?.value || owQuizCount || 10)));
+  const diff = $('#owQuizDiff')?.value || owQuizDiff || 'mixed';
+  const diffLevels = diff === 'easy' ? [1, 2] : (diff === 'mid' ? [3, 4] : (diff === 'hard' ? [4, 5] : [1, 2, 3, 4, 5]));
   const islandIds = (window.MATH_DATA && window.MATH_DATA.islands)
     ? window.MATH_DATA.islands.map(i => i.id)
     : ['bilangan-bulat', 'pecahan', 'himpunan', 'aljabar', 'persamaan-linear', 'pythagoras', 'statistika', 'peluang', 'aritmetika'];
-  let questions = [];
-  if (topic === 'all') {
-    shuffle(islandIds).slice(0, 8).forEach(id => questions.push(window.generateQuestion(id)));
-    questions = shuffle(questions);
-  } else {
-    for (let i = 0; i < 8; i++) questions.push(window.generateQuestion(topic));
+  const targetIds = topic === 'all' ? shuffle(islandIds) : [topic];
+
+  const questions = [];
+  const seenTexts = new Set();
+  const tryPush = q => {
+    if (!q || !q.text || !Array.isArray(q.options) || q.options.length < 4) return false;
+    const norm = String(q.text).replace(/\s+/g, ' ').trim();
+    if (seenTexts.has(norm)) return false;
+    seenTexts.add(norm);
+    questions.push(q);
+    return true;
+  };
+
+  // Mix in curated story questions when using Campuran Lv 1-5 so conceptual variety stays high
+  if (diff === 'mixed') {
+    const curatedPool = [];
+    targetIds.forEach(id => {
+      const list = (window.MATH_DATA && window.MATH_DATA.curatedQuestions && window.MATH_DATA.curatedQuestions[id]) || [];
+      list.forEach(item => curatedPool.push({
+        text: item.text,
+        options: [...item.options],
+        correct: Number(item.correct) || 0,
+        explanation: item.explanation
+      }));
+    });
+    const maxCurated = Math.max(1, Math.floor(count * 0.3));
+    shuffle(curatedPool).slice(0, maxCurated).forEach(tryPush);
   }
-  teacherWorldAction('start_quiz', { topic, questions, countdownSec: 3 });
+
+  // Mix in teacher's custom class bank questions for selected topic(s)
+  const bankPool = [];
+  targetIds.forEach(id => {
+    const bList = (window.CUSTOM_CLASS_BANK && window.CUSTOM_CLASS_BANK[id]) || [];
+    bList.forEach(item => {
+      if (item && item.text && Array.isArray(item.options) && item.options.length === 4) {
+        bankPool.push({ text: item.text, options: [...item.options], correct: Number(item.correct) || 0, explanation: item.explanation });
+      }
+    });
+  });
+  shuffle(bankPool).slice(0, Math.max(1, Math.floor(count * 0.25))).forEach(tryPush);
+
+  // Fill remaining slots with fresh procedural questions across all allowed levels (anti-duplicate)
+  let guard = 0;
+  while (questions.length < count && guard < count * 15) {
+    const id = targetIds[guard % targetIds.length];
+    const lvl = diffLevels[guard % diffLevels.length];
+    tryPush(window.generateQuestion(id, lvl));
+    guard++;
+  }
+  while (questions.length < count) {
+    const id = targetIds[questions.length % targetIds.length];
+    const lvl = diffLevels[questions.length % diffLevels.length];
+    questions.push(window.generateQuestion(id, lvl));
+  }
+
+  teacherWorldAction('start_quiz', { topic, questions: shuffle(questions).slice(0, count), countdownSec: 3 });
 }
 
 function teacherResetQuiz() {
@@ -2857,6 +3292,7 @@ let calcHistory = [];
 
 function openCalcModal() {
   audio.play('click');
+  if (typeof closeScratchpadModal === 'function') closeScratchpadModal();
   if ($('#calc-modal')) return;
   const m = document.createElement('div');
   m.id = 'calc-modal';
@@ -2874,9 +3310,12 @@ function renderCalcContent() {
   if (!box) return;
   const keys = ['7','8','9','/','4','5','6','*','1','2','3','-','0','.','(',')','+'];
   box.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
       <h3 style="font-family:var(--f-display);color:#543211;font-size:1.35rem">🧮 Kalkulator Saku</h3>
-      <button class="gbtn gbtn-red gbtn-round" style="width:38px;height:38px" onclick="closeCalcModal()">×</button>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="gbtn gbtn-wood gbtn-sm" style="--h:32px;--cap:10px;font-size:0.76rem" onclick="openScratchpadModal()">✏️ Hitung</button>
+        <button class="gbtn gbtn-red gbtn-round" style="width:38px;height:38px" onclick="closeCalcModal()">×</button>
+      </div>
     </div>
     <input class="input-journal tnum" id="calcDisp" value="${esc(calcExpr || '0')}" readonly style="text-align:right;font-size:1.4rem">
     <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px">
@@ -2915,4 +3354,133 @@ function calcEval() {
     audio.play('wrong');
   }
   renderCalcContent();
+}
+
+// ── Papan Coret-Coretan (Kertas Hitung Interaktif) ────────────────
+const scratchState = {
+  color: '#0f3f59',
+  eraser: false,
+  strokes: [],
+  active: null
+};
+
+function openScratchpadModal(note = '') {
+  audio.play('click');
+  closeCalcModal();
+  if ($('#scratch-modal')) return;
+  const m = document.createElement('div');
+  m.id = 'scratch-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `<div class="panel modal-card" style="max-width:580px;display:grid;gap:10px" id="scratchBox" data-note="${esc(note)}"></div>`;
+  m.addEventListener('click', e => { if (e.target === m) closeScratchpadModal(); });
+  document.body.appendChild(m);
+  renderScratchpadContent();
+}
+
+function closeScratchpadModal() { $('#scratch-modal')?.remove(); }
+
+function renderScratchpadContent() {
+  const box = $('#scratchBox');
+  if (!box) return;
+  const note = box.dataset.note || '';
+  const colors = [
+    { c: '#0f3f59', lbl: 'Biru Laut' },
+    { c: '#1e293b', lbl: 'Hitam' },
+    { c: '#b91c1c', lbl: 'Merah' },
+    { c: '#15803d', lbl: 'Hijau' }
+  ];
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div>
+        <h3 style="font-family:var(--f-display);color:#543211;font-size:1.32rem">✏️ Kertas Hitung (Coret-Coretan)</h3>
+        ${note ? `<small style="color:var(--ink-soft);font-weight:600">Mode: ${esc(note)} · Tulis langkah dengan mouse atau jari</small>` : ''}
+      </div>
+      <button class="gbtn gbtn-red gbtn-round" style="width:38px;height:38px" onclick="closeScratchpadModal()">×</button>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        ${colors.map(x => `
+          <button class="gbtn gbtn-sm ${!scratchState.eraser && scratchState.color === x.c ? 'gbtn-gold' : 'gbtn-wood'}"
+            style="--h:32px;--cap:10px;padding:3px 8px" title="${x.lbl}"
+            onclick="scratchState.eraser=false;scratchState.color='${x.c}';renderScratchpadContent()">
+            <span class="scratch-dot" style="background:${x.c}"></span>
+          </button>`).join('')}
+        <button class="gbtn gbtn-sm ${scratchState.eraser ? 'gbtn-gold' : 'gbtn-wood'}"
+          style="--h:32px;--cap:10px;font-size:0.78rem"
+          onclick="scratchState.eraser=!scratchState.eraser;renderScratchpadContent()">🧹 Hapus</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <button class="gbtn gbtn-wood gbtn-sm" style="--h:32px;--cap:10px;font-size:0.78rem" onclick="undoScratchpad()">↩️ Undo</button>
+        <button class="gbtn gbtn-red gbtn-sm" style="--h:32px;--cap:10px;font-size:0.78rem" onclick="clearScratchpad()">🗑️ Bersihkan</button>
+        <button class="gbtn gbtn-sm" style="--h:32px;--cap:10px;font-size:0.78rem" onclick="closeScratchpadModal();openCalcModal()">🧮 Kalkulator</button>
+      </div>
+    </div>
+    <canvas id="scratchCanvas" class="scratch-canvas" width="520" height="330"></canvas>`;
+  bindScratchCanvas();
+  redrawScratchpad();
+}
+
+function redrawScratchpad() {
+  const cv = $('#scratchCanvas');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  scratchState.strokes.forEach(st => {
+    if (!st.pts || st.pts.length < 1) return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.globalCompositeOperation = st.eraser ? 'destination-out' : 'source-over';
+    ctx.strokeStyle = st.eraser ? '#000' : (st.color || '#0f3f59');
+    ctx.lineWidth = st.eraser ? 16 : 3.2;
+    ctx.beginPath();
+    ctx.moveTo(st.pts[0][0], st.pts[0][1]);
+    if (st.pts.length === 1) ctx.lineTo(st.pts[0][0] + 0.1, st.pts[0][1] + 0.1);
+    for (let i = 1; i < st.pts.length; i++) ctx.lineTo(st.pts[i][0], st.pts[i][1]);
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function bindScratchCanvas() {
+  const cv = $('#scratchCanvas');
+  if (!cv) return;
+  const getPt = e => {
+    const r = cv.getBoundingClientRect();
+    return [
+      Math.max(0, Math.min(cv.width, ((e.clientX - r.left) / Math.max(1, r.width)) * cv.width)),
+      Math.max(0, Math.min(cv.height, ((e.clientY - r.top) / Math.max(1, r.height)) * cv.height))
+    ];
+  };
+  cv.onpointerdown = e => {
+    e.preventDefault();
+    try { cv.setPointerCapture(e.pointerId); } catch {}
+    const st = { color: scratchState.color, eraser: scratchState.eraser, pts: [getPt(e)] };
+    scratchState.active = st;
+    scratchState.strokes.push(st);
+    if (scratchState.strokes.length > 40) scratchState.strokes.shift();
+    redrawScratchpad();
+  };
+  cv.onpointermove = e => {
+    if (!scratchState.active) return;
+    e.preventDefault();
+    scratchState.active.pts.push(getPt(e));
+    redrawScratchpad();
+  };
+  const endDraw = () => { scratchState.active = null; };
+  cv.onpointerup = endDraw;
+  cv.onpointercancel = endDraw;
+}
+
+function undoScratchpad() {
+  if (!scratchState.strokes.length) return;
+  scratchState.strokes.pop();
+  audio.play('click');
+  redrawScratchpad();
+}
+
+function clearScratchpad() {
+  scratchState.strokes = [];
+  audio.play('click');
+  redrawScratchpad();
 }
