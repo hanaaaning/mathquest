@@ -834,8 +834,11 @@ function mergeClassBankFromQuizzes(quizzes) {
     'bilangan-bulat': [], pecahan: [], himpunan: [], aljabar: [],
     'persamaan-linear': [], pythagoras: [], statistika: [], peluang: [], aritmetika: []
   };
+  const myCc = String(state.classCode || '').trim().toUpperCase();
   (quizzes || []).forEach(qz => {
     if (!qz.inClassBank) return;
+    const qCc = String(qz.classCode || '').trim().toUpperCase();
+    if (myCc && qCc && qCc !== myCc) return;
     (qz.questions || []).forEach(q => {
       const tp = (q.topic && bank[q.topic]) ? q.topic : (bank[qz.topic] ? qz.topic : 'bilangan-bulat');
       bank[tp].push(q);
@@ -849,8 +852,7 @@ async function refreshClassBank() {
     const data = await mqApi.getCustomQuizzes();
     if (data && data.ok) {
       builderQuizzes = data.quizzes || [];
-      if (data.classBank) window.CUSTOM_CLASS_BANK = data.classBank;
-      else mergeClassBankFromQuizzes(builderQuizzes);
+      mergeClassBankFromQuizzes(builderQuizzes);
       return true;
     }
   } catch {
@@ -937,6 +939,7 @@ async function submitBuilderQuiz() {
     quizCode: (builderDraft.quizCode || '').trim().toUpperCase(),
     authorName: state.name,
     authorRole: state.role,
+    classCode: state.classCode || '',
     inClassBank: state.role === 'teacher' && !!builderDraft.inClassBank,
     questions: cleanQs
   };

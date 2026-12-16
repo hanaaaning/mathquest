@@ -1029,12 +1029,52 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 12px;
-  border-radius: 8px;
-  background: #0f3f59;
-  color: #fde047;
-  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #fffdf5 0%, #f5e2ba 100%);
+  border: 2px solid #b87c32;
+  box-shadow: 0 2px 0 #7d4d20, inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  color: #543211;
+  font-weight: 800;
   font-size: 0.88rem;
+}
+.ow-header-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+.ow-room-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.ow-room-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #7c4d21 0%, #4e2b0d 100%);
+  border: 2.5px solid #e2b154;
+  box-shadow: 0 3px 0 #311906, inset 0 1px 0 rgba(255, 240, 190, 0.35);
+  color: #ffe373;
+  font-weight: 800;
+  font-size: 0.9rem;
+  letter-spacing: 0.25px;
+}
+.intro-buf-pill {
+  text-align: center;
+  padding: 7px 14px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1.5px solid #fbbf24;
+  color: #fef3c7;
+  font-size: 0.86rem;
+  font-weight: 600;
 }
 
 .podium-row {

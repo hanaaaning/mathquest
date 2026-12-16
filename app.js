@@ -245,6 +245,7 @@ class ExpeditionState {
     return {
       name: '',
       role: 'student',
+      classCode: '',
       avatar: 'penjelajah',
       coins: 0,
       totalCorrect: 0,
@@ -422,7 +423,7 @@ let activeLabId = islands[0].id;
 let hubRegion = 1;
 
 // Auth form UI state
-const authUI = { mode: 'login', role: 'student', name: '', pin: '', teacherCode: '', error: '' };
+const authUI = { mode: 'login', role: 'student', name: '', pin: '', teacherCode: '', classCode: '', error: '' };
 
 const labState = {
   numA: -3, numOp: '+', numB: 7,
@@ -575,11 +576,15 @@ function openHelpModal() {
         <button class="gbtn gbtn-red gbtn-round" onclick="closeHelpModal()">×</button>
       </div>
       <ol style="padding-left:20px;display:grid;gap:7px;font-size:0.93rem">
-        <li><strong>Animasi Kartun Pembuka Koboi:</strong> Diputar otomatis setiap kali web dimuat ulang dan dapat dilewati kapan saja dengan tombol <em>Lewati</em>.</li>
-        <li><strong>Simpan Progres Database:</strong> Akun siswa &amp; progres belajar tersimpan otomatis di Firebase Firestore / database server. Gunakan tombol <strong>🚪 Keluar</strong> untuk berganti akun.</li>
+        <li><strong>Animasi Kartun Pembuka Koboi:</strong> Diputar otomatis saat web dibuka dan bisa dilewati kapan saja lewat <em>Lewati →</em>. Jika koneksi internet lambat, tekan <strong>⚡ Mode Cepat</strong> agar tidak otomatis memutar ulang video.</li>
+        <li><strong>Kode Kelas Guru &amp; Simpan Database:</strong> Masukkan <strong>Kode Kelas Guru</strong> agar progresmu masuk ke kelas Gurumu sendiri. Kamu bisa keluar lewat <strong>🚪 Keluar</strong> atau hapus akun lewat menu <strong>📓 Rapor</strong>.</li>
         <li><strong>Open World &amp; Kuis Materi Akhir:</strong> Ruang tunggu interaktif bergaya game! Gerakkan karaktermu bebas sambil menunggu seluruh kelas masuk sebelum Guru memulai Kuis Materi Akhir secara serentak.</li>
         <li><strong>Mode Belajar &amp; Bermain Lengkap:</strong> Peta Misi Pulau, 9 Lab Alat Peraga, Ular Tangga Matematika, Arena Duel <em>Shadow Fight</em>, Detektif Escape Room, Simulasi Pasar Pulau, &amp; Pembuat Kuis Kustom.</li>
       </ol>
+      ${typeof isFastSkipIntro === 'function' && isFastSkipIntro() ? `
+        <button class="gbtn gbtn-green gbtn-sm gbtn-full" onclick="setFastSkipIntro(false);closeHelpModal();playOpening3D(null,true)">
+          🎬 Aktifkan &amp; Putar Video Pembuka Lagi
+        </button>` : ''}
       <button class="gbtn gbtn-gold gbtn-full" onclick="closeHelpModal()">Siap Berpetualang!</button>
     </div>`;
   m.addEventListener('click', e => { if (e.target === m) closeHelpModal(); });
@@ -660,7 +665,7 @@ function render() {
 }
 
 // ── PAGE: Login & Register (Siswa Utama + Guru di Pojok Atas) ────
-const teacherAuthUI = { mode: 'login', name: '', pin: '', teacherCode: '', error: '' };
+const teacherAuthUI = { mode: 'login', name: '', pin: '', teacherCode: '', classCode: '', error: '' };
 
 function renderLogin() {
   const tip = rand(expeditionTips);
@@ -706,6 +711,16 @@ function renderLogin() {
               <input class="input-journal" id="pin-input" type="password" maxlength="24"
                 placeholder="Minimal 4 karakter" value="${esc(authUI.pin)}" autocomplete="current-password"
                 oninput="authUI.pin=this.value">
+            </div>
+
+            <div>
+              <label for="class-code-input" style="display:block;font-weight:700;font-size:0.84rem;margin-bottom:3px;color:#0f5f7d">
+                🏫 Kode Kelas Guru <span style="font-weight:500;color:#64748b">(opsional, wajib agar terbaca Guru kelasmu)</span>
+              </label>
+              <input class="input-journal" id="class-code-input" type="text" maxlength="12"
+                placeholder="Contoh: SARI-42 (kosongkan jika mandiri)" value="${esc(authUI.classCode)}"
+                style="text-transform:uppercase;letter-spacing:0.06em"
+                oninput="authUI.classCode=this.value.toUpperCase()">
             </div>
 
             ${isReg ? `
@@ -806,6 +821,16 @@ function renderTeacherAuthModal() {
           placeholder="Masukkan GURU123" value="${esc(teacherAuthUI.teacherCode)}"
           oninput="teacherAuthUI.teacherCode=this.value">
       </div>
+      ${isReg ? `
+        <div>
+          <label for="tclass-input" style="display:block;font-weight:700;font-size:0.84rem;margin-bottom:3px;color:#0f5f7d">
+            🏫 Buat Kode Kelas Khusus Anda <span style="font-weight:500;color:#64748b">(opsional, kosongkan = otomatis)</span>
+          </label>
+          <input class="input-journal" id="tclass-input" type="text" maxlength="12"
+            placeholder="Contoh: SARI-7A (kosongkan = acak)" value="${esc(teacherAuthUI.classCode)}"
+            style="text-transform:uppercase;letter-spacing:0.06em"
+            oninput="teacherAuthUI.classCode=this.value.toUpperCase()">
+        </div>` : ''}
       <div class="auth-err">${esc(teacherAuthUI.error)}</div>
       <button class="gbtn gbtn-red gbtn-lg gbtn-full" type="submit">
         ${isReg ? '👑 Daftar & Masuk Ruang Guru' : '👑 Masuk Ruang Guru'}
@@ -813,17 +838,19 @@ function renderTeacherAuthModal() {
     </form>`;
 }
 
-async function performAuth(role, mode, name, pin, teacherCode, onErr) {
+async function performAuth(role, mode, name, pin, teacherCode, classCode, onErr) {
   if (name.length < 2) return onErr('Nama minimal 2 karakter.');
   if (pin.length < 4) return onErr('PIN / Password minimal 4 karakter.');
+  const ccClean = String(classCode || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
   audio.play('click');
 
   try {
-    const data = await mqApi.auth({ mode, name, pin, role, teacherCode, avatar: state.avatar });
+    const data = await mqApi.auth({ mode, name, pin, role, teacherCode, classCode: ccClean, avatar: state.avatar });
     if (!data || !data.ok) return onErr((data && data.error) || 'Gagal masuk. Periksa data kembali.');
     state.applyProgress(data.user.progress);
     state.name = data.user.name;
     state.role = data.user.role;
+    state.classCode = data.user.classCode || (data.user.progress && data.user.progress.classCode) || '';
     state.avatar = data.user.avatar || state.avatar;
     state.saveLocalOnly();
   } catch {
@@ -837,6 +864,7 @@ async function performAuth(role, mode, name, pin, teacherCode, onErr) {
       const fresh = state.defaults();
       fresh.name = name;
       fresh.role = role;
+      fresh.classCode = ccClean || (role === 'teacher' ? `KLS-${Math.floor(100 + Math.random() * 900)}` : '');
       fresh.avatar = state.avatar;
       users[key] = { pin, progress: fresh, updatedAt: Math.floor(Date.now() / 1000) };
       localStorage.setItem('mq_offline_users', JSON.stringify(users));
@@ -847,6 +875,8 @@ async function performAuth(role, mode, name, pin, teacherCode, onErr) {
       if (rec.pin !== pin) return onErr('PIN / Password salah.');
       state.applyProgress(rec.progress);
       state.role = role === 'teacher' ? 'teacher' : (rec.progress.role || 'student');
+      if (ccClean) state.classCode = ccClean;
+      else if (state.role === 'teacher' && !state.classCode) state.classCode = `KLS-${Math.floor(100 + Math.random() * 900)}`;
       state.saveLocalOnly();
     }
   }
@@ -856,9 +886,11 @@ async function performAuth(role, mode, name, pin, teacherCode, onErr) {
 async function submitAuth() {
   const name = (authUI.name || $('#name-input')?.value || '').trim();
   const pin = (authUI.pin || $('#pin-input')?.value || '').trim();
+  const cc = (authUI.classCode || $('#class-code-input')?.value || '').trim();
   authUI.name = name;
   authUI.pin = pin;
-  const ok = await performAuth('student', authUI.mode, name, pin, '', msg => {
+  authUI.classCode = cc;
+  const ok = await performAuth('student', authUI.mode, name, pin, '', cc, msg => {
     authUI.error = msg;
     renderLogin();
     return false;
@@ -874,10 +906,12 @@ async function submitTeacherAuth() {
   const name = (teacherAuthUI.name || $('#tname-input')?.value || '').trim();
   const pin = (teacherAuthUI.pin || $('#tpin-input')?.value || '').trim();
   const teacherCode = (teacherAuthUI.teacherCode || $('#tcode-input')?.value || '').trim();
+  const cc = (teacherAuthUI.classCode || $('#tclass-input')?.value || '').trim();
   teacherAuthUI.name = name;
   teacherAuthUI.pin = pin;
   teacherAuthUI.teacherCode = teacherCode;
-  const ok = await performAuth('teacher', teacherAuthUI.mode, name, pin, teacherCode, msg => {
+  teacherAuthUI.classCode = cc;
+  const ok = await performAuth('teacher', teacherAuthUI.mode, name, pin, teacherCode, cc, msg => {
     teacherAuthUI.error = msg;
     renderTeacherAuthModal();
     return false;
@@ -994,14 +1028,18 @@ function renderLobby() {
               Selamat Datang, ${esc(state.name)}! ${petIcon ? `<span title="Pet Aktif">${petIcon}</span>` : ''}
             </h1>
             <p style="font-size:0.94rem;color:var(--ink-soft)">
-              ${state.role === 'teacher' ? 'Mode Pengajar Aktif · Pantau progres & Open World kelas' : `Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · Bintang: <b>⭐ ${state.getTotalStars()}</b>`}
+              ${state.role === 'teacher'
+                ? `Mode Pengajar · Kode Kelas Anda: <b class="tnum" style="color:#b91c1c">${esc(state.classCode || '-')}</b> <button class="gbtn gbtn-wood gbtn-sm" style="--h:24px;--cap:8px;font-size:0.72rem;padding:2px 6px" onclick="copyTeacherClassCode()">📋 Salin</button>`
+                : `Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · ⭐ <b>${state.getTotalStars()}</b> · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>`}
             </p>
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="gbtn gbtn-gold gbtn-sm" onclick="audio.play('click');navigate('leaderboard')">🏆 Papan Peringkat</button>
           <button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('rapor')">📓 Rapor & Lencana</button>
-          ${state.role === 'teacher' ? `<button class="gbtn gbtn-red gbtn-sm" onclick="openTeacherDashboard()">👑 Database Siswa</button><button class="gbtn gbtn-green gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>` : ''}
+          ${state.role === 'teacher'
+            ? `<button class="gbtn gbtn-red gbtn-sm" onclick="openTeacherDashboard()">👑 Database Siswa</button><button class="gbtn gbtn-green gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>`
+            : `<button class="gbtn gbtn-sm" onclick="openJoinClassModal()">🏫 ${state.classCode ? 'Ganti Kelas' : 'Gabung Kelas'}</button>`}
         </div>
       </div>
 
@@ -1022,29 +1060,63 @@ function renderLobby() {
     </div>`;
 }
 
+let teacherConfirmDeleteKey = '';
+
 // ── PAGE: Teacher Dashboard (Database Rekap Siswa) ────────────────
 async function openTeacherDashboard() {
+  teacherConfirmDeleteKey = '';
   navigate('teacher');
   try {
-    const data = await mqApi.getStudents();
+    const data = await mqApi.getStudents(state.classCode || '');
     if (data && data.ok) {
       teacherStudentsCache = data.students || [];
       if (currentPage === 'teacher') renderTeacherDashboard(true);
     }
   } catch {
-    // Fallback from local offline users
     const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
+    const myCc = String(state.classCode || '').toUpperCase();
     teacherStudentsCache = Object.entries(users)
-      .filter(([, u]) => (u.progress?.role || 'student') === 'student')
+      .filter(([, u]) => (u.progress?.role || 'student') === 'student' && (!myCc || String(u.progress?.classCode || '').toUpperCase() === myCc))
       .map(([k, u]) => ({
         usernameKey: k,
         name: u.progress?.name || k,
+        classCode: u.progress?.classCode || '',
         progress: u.progress || {},
         lastActivity: 'Lokal Browser',
         online: false
       }));
     if (currentPage === 'teacher') renderTeacherDashboard(true);
   }
+}
+
+function copyTeacherClassCode() {
+  if (!state.classCode) return;
+  navigator.clipboard?.writeText(state.classCode).catch(() => {});
+  audio.play('coin');
+}
+
+async function teacherDeleteStudent(usernameKey, confirmed = false) {
+  if (state.role !== 'teacher' || !usernameKey) return;
+  if (!confirmed && teacherConfirmDeleteKey !== usernameKey) {
+    teacherConfirmDeleteKey = usernameKey;
+    return renderTeacherDashboard(true);
+  }
+  teacherConfirmDeleteKey = '';
+  try {
+    await mqApi.deleteUser({
+      targetKey: usernameKey,
+      requesterName: state.name,
+      requesterRole: 'teacher',
+      requesterClassCode: state.classCode || ''
+    });
+  } catch {}
+  try {
+    const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
+    delete users[usernameKey];
+    localStorage.setItem('mq_offline_users', JSON.stringify(users));
+  } catch {}
+  audio.play('click');
+  openTeacherDashboard();
 }
 
 function renderTeacherDashboard(loaded = false) {
@@ -1054,6 +1126,7 @@ function renderTeacherDashboard(loaded = false) {
     const ans = Number(p.totalAnswered || 0);
     const cor = Number(p.totalCorrect || 0);
     const acc = ans > 0 ? Math.round((cor / ans) * 100) : 0;
+    const isConfirming = teacherConfirmDeleteKey === s.usernameKey;
     return `
       <tr>
         <td><b>${esc(s.name)}</b></td>
@@ -1063,6 +1136,14 @@ function renderTeacherDashboard(loaded = false) {
         <td class="tnum">🔥 ${p.bestStreak || 0}x</td>
         <td class="tnum">🪙 ${p.coins || 0}</td>
         <td>${esc(s.lastActivity || '-')}</td>
+        <td>
+          ${isConfirming
+            ? `<div style="display:flex;gap:4px;flex-wrap:wrap">
+                 <button class="gbtn gbtn-red gbtn-sm" style="--h:26px;--cap:8px;font-size:0.72rem" onclick="teacherDeleteStudent('${esc(s.usernameKey)}',true)">⚠️ Yakin</button>
+                 <button class="gbtn gbtn-wood gbtn-sm" style="--h:26px;--cap:8px;font-size:0.72rem" onclick="teacherConfirmDeleteKey='';renderTeacherDashboard(true)">Batal</button>
+               </div>`
+            : `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.75rem" onclick="teacherDeleteStudent('${esc(s.usernameKey)}')">🗑️ Hapus</button>`}
+        </td>
       </tr>`;
   }).join('');
 
@@ -1074,8 +1155,10 @@ function renderTeacherDashboard(loaded = false) {
           <div>
             <h1 class="gh wood" style="font-size:1.8rem">👑 Ruang Guru — Database Progres Siswa</h1>
             <p style="font-size:0.9rem;color:var(--ink-soft)">
-              Total siswa terdaftar: <b>${teacherStudentsCache.length}</b> ·
-              Sumber Data: <b style="color:${mqApi.isFirebaseReady() ? '#15803d' : '#94622b'}">${mqApi.isFirebaseReady() ? '🔥 Firebase Firestore' : '💾 Server SQLite / Lokal'}</b>
+              Kode Kelas Anda: <b class="tnum" style="color:#b91c1c">${esc(state.classCode || '-')}</b>
+              <button class="gbtn gbtn-gold gbtn-sm" style="--h:24px;--cap:8px;font-size:0.72rem;padding:2px 6px" onclick="copyTeacherClassCode()">📋 Salin</button> ·
+              Siswa di kelas ini: <b>${teacherStudentsCache.length}</b> ·
+              <b style="color:${mqApi.isFirebaseReady() ? '#15803d' : '#94622b'}">${mqApi.isFirebaseReady() ? '🔥 Firebase Cloud' : '💾 Server Lokal'}</b>
             </p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1084,6 +1167,7 @@ function renderTeacherDashboard(loaded = false) {
             <button class="gbtn gbtn-sm" onclick="navigate('town')">🌍 Pantau Open World</button>
             <button class="gbtn gbtn-red gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>
             <button class="gbtn gbtn-wood gbtn-sm" onclick="openFirebaseSetupModal()">🔥 Atur Firebase</button>
+            <button class="gbtn gbtn-red gbtn-sm" onclick="openDeleteAccountModal()">🗑️ Hapus Akun Saya</button>
           </div>
         </div>
 
@@ -1098,15 +1182,122 @@ function renderTeacherDashboard(loaded = false) {
                 <th>Streak</th>
                 <th>Koin</th>
                 <th>Aktivitas Terakhir</th>
+                <th>Aksi</th>
               </tr>
             </thead>
             <tbody>
-              ${rows || `<tr><td colspan="7" style="text-align:center;color:var(--ink-soft);padding:18px">${loaded ? 'Belum ada siswa yang mendaftar.' : 'Memuat database siswa…'}</td></tr>`}
+              ${rows || `<tr><td colspan="8" style="text-align:center;color:var(--ink-soft);padding:18px">${loaded ? `Belum ada siswa yang bergabung dengan Kode Kelas "${esc(state.classCode || '-')}". Bagikan Kode Kelas ini agar siswa memasukkannya saat Login/Daftar!` : 'Memuat database siswa…'}</td></tr>`}
             </tbody>
           </table>
         </div>
       </div>
     </div>`;
+}
+
+function openJoinClassModal() {
+  audio.play('click');
+  if ($('#join-class-modal')) return;
+  const m = document.createElement('div');
+  m.id = 'join-class-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `
+    <div class="panel modal-card" style="max-width:420px;display:grid;gap:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h2 style="font-family:var(--f-display);color:#543211;font-size:1.4rem">🏫 Gabung Kelas Guru</h2>
+        <button class="gbtn gbtn-red gbtn-round" style="width:36px;height:36px" onclick="$('#join-class-modal')?.remove()">×</button>
+      </div>
+      <p style="font-size:0.88rem;color:var(--ink-soft)">
+        Masukkan <b>Kode Kelas</b> dari Gurumu (contoh: <b>SARI-42</b>) agar nilaimu tampil di kelas Gurumu. Kosongkan jika ingin keluar dari kelas.
+      </p>
+      <input class="input-journal" id="joinClassInput" maxlength="12" value="${esc(state.classCode || '')}"
+        placeholder="Contoh: SARI-42" style="text-transform:uppercase;letter-spacing:0.08em">
+      <div id="joinClassErr" style="color:#b91c1c;font-weight:700;font-size:0.84rem"></div>
+      <button class="gbtn gbtn-gold gbtn-full" onclick="submitJoinClass()">💾 Simpan Kode Kelas</button>
+    </div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+}
+
+async function submitJoinClass() {
+  const cc = ($('#joinClassInput')?.value || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  const errEl = $('#joinClassErr');
+  try {
+    const res = await mqApi.joinClass({ name: state.name, classCode: cc });
+    if (!res || !res.ok) {
+      if (errEl) errEl.textContent = (res && res.error) || 'Gagal mengganti kelas.';
+      return;
+    }
+    state.classCode = res.classCode || cc;
+  } catch {
+    state.classCode = cc;
+  }
+  state.save('Gabung Kelas');
+  if (typeof refreshClassBank === 'function') refreshClassBank();
+  $('#join-class-modal')?.remove();
+  audio.play('coin');
+  render();
+}
+
+function openDeleteAccountModal() {
+  audio.play('click');
+  if ($('#del-acc-modal')) return;
+  const m = document.createElement('div');
+  m.id = 'del-acc-modal';
+  m.className = 'modal-backdrop';
+  m.innerHTML = `
+    <div class="panel modal-card" style="max-width:420px;display:grid;gap:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h2 style="font-family:var(--f-display);color:#b91c1c;font-size:1.4rem">⚠️ Hapus Akun Permanen</h2>
+        <button class="gbtn gbtn-red gbtn-round" style="width:36px;height:36px" onclick="$('#del-acc-modal')?.remove()">×</button>
+      </div>
+      <p style="font-size:0.88rem;color:var(--ink-soft)">
+        Akun <b>${esc(state.name)}</b> beserta seluruh bintang, koin, dan progres akan <b>dihapus permanen</b> dari database. Masukkan PIN/Password Anda untuk konfirmasi:
+      </p>
+      <input class="input-journal" id="delAccPinInput" type="password" maxlength="24" placeholder="Masukkan PIN Anda">
+      <div id="delAccErr" style="color:#b91c1c;font-weight:700;font-size:0.84rem"></div>
+      <div style="display:flex;gap:8px">
+        <button class="gbtn gbtn-red" style="flex:1" onclick="submitDeleteMyAccount()">🗑️ Hapus Permanen</button>
+        <button class="gbtn gbtn-wood" onclick="$('#del-acc-modal')?.remove()">Batal</button>
+      </div>
+    </div>`;
+  m.addEventListener('click', e => { if (e.target === m) m.remove(); });
+  document.body.appendChild(m);
+}
+
+async function submitDeleteMyAccount() {
+  const pin = ($('#delAccPinInput')?.value || '').trim();
+  const errEl = $('#delAccErr');
+  if (pin.length < 4) {
+    if (errEl) errEl.textContent = 'Masukkan PIN Anda (minimal 4 karakter).';
+    return;
+  }
+  const key = state.name.toLowerCase();
+  try {
+    const res = await mqApi.deleteUser({
+      targetKey: key,
+      requesterName: state.name,
+      requesterRole: state.role,
+      requesterPin: pin
+    });
+    if (!res || !res.ok) {
+      if (errEl) errEl.textContent = (res && res.error) || 'Gagal menghapus akun.';
+      return;
+    }
+  } catch {
+    const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
+    if (users[key] && users[key].pin !== pin) {
+      if (errEl) errEl.textContent = 'PIN / Password konfirmasi salah.';
+      return;
+    }
+  }
+  try {
+    const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
+    delete users[key];
+    localStorage.setItem('mq_offline_users', JSON.stringify(users));
+    localStorage.removeItem('mathquest_session_v3');
+  } catch {}
+  $('#del-acc-modal')?.remove();
+  doLogout();
 }
 
 function exportStudentsCSV() {
@@ -2494,8 +2685,16 @@ function toggleEquipGear(slot, id) {
 
 // ── PAGE: Leaderboard & Podium Juara Kelas ────────────────────────
 let leaderboardCache = [];
+let leaderboardScope = 'class';
+
+function setLeaderboardScope(sc) {
+  leaderboardScope = sc === 'all' ? 'all' : 'class';
+  audio.play('click');
+  renderLeaderboard();
+}
 
 async function renderLeaderboard() {
+  const filterCc = (leaderboardScope === 'class' && state.classCode) ? state.classCode : '';
   app().innerHTML = `
     <div class="wrap">
       ${navBar()}
@@ -2505,11 +2704,11 @@ async function renderLeaderboard() {
     </div>`;
 
   try {
-    const data = await mqApi.getLeaderboard();
+    const data = await mqApi.getLeaderboard(filterCc);
     if (data && data.ok) leaderboardCache = data.leaderboard || [];
   } catch {
     const offline = Object.values(JSON.parse(localStorage.getItem('mq_offline_users') || '{}'))
-      .filter(u => u.progress && u.progress.role !== 'teacher')
+      .filter(u => u.progress && u.progress.role !== 'teacher' && (!filterCc || String(u.progress.classCode || '').toUpperCase() === filterCc.toUpperCase()))
       .map(u => {
         const p = u.progress;
         const stars = Object.values(p.islandStars || {}).reduce((s, o) => s + Object.values(o).reduce((a, b) => a + b, 0), 0);
@@ -2553,6 +2752,11 @@ async function renderLeaderboard() {
         <div class="panel" style="text-align:center;display:grid;gap:12px">
           <h1 class="gh wood" style="font-size:clamp(1.65rem,3.8vw,2.2rem)">🏆 Papan Peringkat &amp; Podium Juara</h1>
           <p style="font-size:0.9rem;color:var(--ink-soft)">Skor Peringkat dihitung dari Total Bintang Pulau, Jawaban Benar, dan Kombo Terbaik!</p>
+          ${state.classCode ? `
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+              <button class="gbtn gbtn-sm ${leaderboardScope === 'class' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setLeaderboardScope('class')">🏫 Kelas ${esc(state.classCode)}</button>
+              <button class="gbtn gbtn-sm ${leaderboardScope === 'all' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setLeaderboardScope('all')">🌍 Semua Siswa</button>
+            </div>` : ''}
 
           ${top3.length ? `
             <div class="podium-row">
@@ -2618,8 +2822,12 @@ function renderRapor() {
           ${explorerImg('portrait-card')}
           <h2 style="font-family:var(--f-display);color:#543211">${esc(state.name)}</h2>
           <b style="color:#0d9488">${state.role === 'teacher' ? 'Akun Guru' : state.rank.name}</b>
-          <small style="color:var(--ink-soft)">Total Koin: 🪙 ${state.coins}</small>
-          <button class="gbtn gbtn-red gbtn-sm gbtn-full" style="margin-top:6px" onclick="doLogout()">🚪 Keluar Akun</button>
+          <small style="color:var(--ink-soft)">
+            Total Koin: 🪙 ${state.coins} · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>
+          </small>
+          ${state.role !== 'teacher' ? `<button class="gbtn gbtn-gold gbtn-sm gbtn-full" onclick="openJoinClassModal()">🏫 ${state.classCode ? 'Ganti Kode Kelas' : 'Gabung Kelas Guru'}</button>` : ''}
+          <button class="gbtn gbtn-wood gbtn-sm gbtn-full" style="margin-top:4px" onclick="doLogout()">🚪 Keluar Akun</button>
+          <button class="gbtn gbtn-red gbtn-sm gbtn-full" onclick="openDeleteAccountModal()">🗑️ Hapus Akun Saya</button>
         </div>
 
         <div style="display:grid;gap:14px">
@@ -2652,21 +2860,35 @@ function renderRapor() {
 }
 
 // ── Boot & Asset Preloader ────────────────────────────────────────
-function runPreloader() {
-  const bar = $('#loadBar');
-  const pct = $('#loadPct');
-  const loader = $('#loader');
-  const assets = [
-    'assets/bg-ocean.jpg', 'assets/bg-lab.jpg', 'assets/bg-arena.jpg',
-    'assets/map-archipelago.jpg', 'assets/map-archipelago-2.jpg', 'assets/ui-panel.png',
-    'assets/btn-gold.png', 'assets/btn-blue.png', 'assets/btn-green.png',
-    'assets/btn-red.png', 'assets/btn-wood.png', 'assets/btn-round.png',
-    'assets/explorer-hero.jpg', 'assets/guardian-bulat.jpg',
-    'assets/guardian-pecahan.jpg', 'assets/guardian-himpunan.jpg', 'assets/guardian-aljabar.jpg',
+let secondaryPrefetched = false;
+function prefetchRemainingAssets() {
+  if (secondaryPrefetched) return;
+  secondaryPrefetched = true;
+  const extra = [
+    'assets/bg-lab.jpg', 'assets/bg-arena.jpg',
+    'assets/map-archipelago.jpg', 'assets/map-archipelago-2.jpg',
+    'assets/guardian-bulat.jpg', 'assets/guardian-pecahan.jpg', 'assets/guardian-himpunan.jpg', 'assets/guardian-aljabar.jpg',
     'assets/guardian-plsv.jpg', 'assets/guardian-pythagoras.jpg', 'assets/guardian-statistika.jpg',
     'assets/guardian-peluang.jpg', 'assets/guardian-aritmetika.jpg',
     'assets/fighter-hero.png', 'assets/fighter-bulat.png', 'assets/fighter-himpunan.png', 'assets/fighter-aljabar.png',
     'assets/openworld-plaza.jpg', 'assets/mode-escape.jpg', 'assets/mode-market.jpg', 'assets/mode-builder.jpg'
+  ];
+  setTimeout(() => {
+    extra.forEach(src => { const img = new Image(); img.src = src; });
+  }, 350);
+}
+window.prefetchRemainingAssets = prefetchRemainingAssets;
+
+function runPreloader() {
+  const bar = $('#loadBar');
+  const pct = $('#loadPct');
+  const loader = $('#loader');
+  // Preload only essential UI textures on boot so opening video does not compete for bandwidth
+  const assets = [
+    'assets/bg-ocean.jpg', 'assets/ui-panel.png',
+    'assets/btn-gold.png', 'assets/btn-blue.png', 'assets/btn-green.png',
+    'assets/btn-red.png', 'assets/btn-wood.png', 'assets/btn-round.png',
+    'assets/explorer-hero.jpg'
   ];
 
   let loaded = 0;
@@ -2676,8 +2898,8 @@ function runPreloader() {
     finished = true;
     setTimeout(() => {
       loader?.classList.add('done');
-      setTimeout(() => playOpening3D(), 120);
-    }, 150);
+      setTimeout(() => playOpening3D(), 80);
+    }, 100);
   };
 
   const step = () => {
@@ -2699,7 +2921,7 @@ function runPreloader() {
     if (bar) bar.style.width = '100%';
     if (pct) pct.textContent = '100%';
     finishLoad();
-  }, 2400);
+  }, 1200);
 }
 
 document.addEventListener('DOMContentLoaded', () => {

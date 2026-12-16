@@ -1716,15 +1716,54 @@ function renderTownRoomGate() {
         </form>
 
         ${isTeacher && prevRooms.length ? `
-          <div style="border-top:2px solid #dec394;padding-top:10px;text-align:left;display:grid;gap:6px">
-            <b style="color:#543211;font-size:0.9rem">📋 Room Sebelumnya Milik Anda:</b>
-            ${prevRooms.slice(0, 4).map(r => `
-              <button class="gbtn gbtn-wood gbtn-sm gbtn-full" onclick="joinOpenWorld('${esc(r.roomCode)}')">
-                🔑 Masuk Kembali: ${esc(r.roomCode)} (${r.studentCount}/${r.maxCapacity} Siswa)
-              </button>`).join('')}
+          <div style="border-top:2px solid #dec394;padding-top:10px;text-align:left;display:grid;gap:8px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+              <b style="color:#543211;font-size:0.9rem">📋 Room Sebelumnya Milik Anda (${prevRooms.length}):</b>
+              ${prevRooms.length >= 2 ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:30px;--cap:10px;font-size:0.76rem" onclick="teacherCleanEmptyRooms()">🧹 Hapus Room Kosong</button>` : ''}
+            </div>
+            ${prevRooms.slice(0, 6).map(r => `
+              <div style="display:flex;gap:6px;align-items:center">
+                <button class="gbtn gbtn-wood gbtn-sm" style="flex:1" onclick="joinOpenWorld('${esc(r.roomCode)}')">
+                  🔑 Masuk: ${esc(r.roomCode)} (${r.studentCount}/${r.maxCapacity} Siswa)
+                </button>
+                <button class="gbtn gbtn-red gbtn-sm" style="--h:34px;--cap:10px;font-size:0.78rem" title="Hapus room ini permanen" onclick="teacherDeleteRoom('${esc(r.roomCode)}')">🗑️</button>
+              </div>`).join('')}
           </div>` : ''}
       </div>
     </div>`;
+}
+
+let owConfirmDeleteCode = '';
+
+async function teacherDeleteRoom(code, confirmed = false) {
+  if (state.role !== 'teacher' || !code) return;
+  if (!confirmed && owConfirmDeleteCode !== code) {
+    owConfirmDeleteCode = code;
+    if (worldState.joined) renderTownShell();
+    return;
+  }
+  owConfirmDeleteCode = '';
+  try {
+    await mqApi.worldDeleteRoom({ roomCode: code, name: state.name, role: state.role, cleanEmpty: false });
+  } catch {}
+  try {
+    const rooms = JSON.parse(localStorage.getItem('mq_offline_rooms') || '{}');
+    delete rooms[code];
+    localStorage.setItem('mq_offline_rooms', JSON.stringify(rooms));
+  } catch {}
+  if (worldState.joined && worldState.roomCode === code) {
+    leaveOpenWorldRoom();
+  } else {
+    renderTown();
+  }
+}
+
+async function teacherCleanEmptyRooms() {
+  if (state.role !== 'teacher') return;
+  try {
+    await mqApi.worldDeleteRoom({ name: state.name, role: state.role, cleanEmpty: true });
+  } catch {}
+  renderTown();
 }
 
 function renderTownShell() {
@@ -1741,17 +1780,21 @@ function renderTownShell() {
       ${navBar()}
       <div class="ow-layout">
         <!-- Left: Walkable Plaza / Synchronized Kuis Materi Akhir Stage -->
-        <section class="panel" style="display:grid;gap:10px">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <div>
-              <h2 class="gh wood" style="font-size:1.45rem">🌍 Open World: Ruang Tunggu Kuis</h2>
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px">
-                <span class="badge-pill tnum" id="owRoomBadge">🔑 Kode Room: ${esc(worldState.roomCode)}</span>
-                <button class="gbtn gbtn-gold gbtn-sm" id="owCopyBtn" style="--h:30px;--cap:10px;font-size:0.78rem" onclick="copyRoomCode()">📋 Salin</button>
-                <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:10px;font-size:0.78rem" onclick="leaveOpenWorldRoom()">🚪 Ganti Room</button>
+        <section class="panel" style="display:grid;gap:12px">
+          <div class="ow-header-top">
+            <div style="flex:1;min-width:240px">
+              <h2 class="gh wood" style="font-size:1.45rem;margin-bottom:2px">🌍 Open World: Ruang Tunggu Kuis</h2>
+              <div class="ow-room-actions">
+                <span class="ow-room-badge tnum" id="owRoomBadge">🔑 Kode Room: ${esc(worldState.roomCode)}</span>
+                <button class="gbtn gbtn-gold gbtn-sm" id="owCopyBtn" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="copyRoomCode()">📋 Salin</button>
+                <button class="gbtn gbtn-wood gbtn-sm" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="owConfirmDeleteCode='';leaveOpenWorldRoom()">🚪 Ganti Room</button>
+                ${isTeacher ? (owConfirmDeleteCode === worldState.roomCode
+                  ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:34px;--cap:11px;font-size:0.78rem" onclick="teacherDeleteRoom('${esc(worldState.roomCode)}',true)">⚠️ Konfirmasi Hapus</button>
+                     <button class="gbtn gbtn-wood gbtn-sm" style="--h:34px;--cap:11px;font-size:0.78rem" onclick="owConfirmDeleteCode='';renderTownShell()">Batal</button>`
+                  : `<button class="gbtn gbtn-red gbtn-sm" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="owConfirmDeleteCode='${esc(worldState.roomCode)}';renderTownShell()">🗑️ Hapus Room</button>`) : ''}
               </div>
             </div>
-            <span class="hud-plate tnum" id="owCapBadge">
+            <span class="hud-plate tnum" id="owCapBadge" style="margin-top:4px">
               👥 ${worldState.studentCount}/${worldState.settings.maxCapacity} Siswa ${worldState.settings.locked ? '🔒' : '🟢'}
             </span>
           </div>
