@@ -297,14 +297,13 @@ class ExpeditionState {
     this.modesPlayed[modeKey] = Number(this.modesPlayed[modeKey] || 0) + delta;
   }
   load() {
+    // Always start fresh at Login on page load/refresh (never auto-resume old session)
+    const def = this.defaults();
+    Object.keys(def).forEach(k => { this[k] = def[k]; });
     try {
-      const saved = JSON.parse(localStorage.getItem('mathquest_session_v3'));
-      const def = this.defaults();
-      Object.keys(def).forEach(k => { this[k] = saved && saved[k] !== undefined ? saved[k] : def[k]; });
-    } catch {
-      const def = this.defaults();
-      Object.keys(def).forEach(k => { this[k] = def[k]; });
-    }
+      localStorage.removeItem('mathquest_session_v3');
+      localStorage.removeItem('mq_ow_room');
+    } catch {}
   }
   applyProgress(prog) {
     const def = this.defaults();
@@ -320,7 +319,6 @@ class ExpeditionState {
   }
   saveLocalOnly() {
     const snap = this.snapshot();
-    localStorage.setItem('mathquest_session_v3', JSON.stringify(snap));
     if (this.name) {
       try {
         const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
@@ -758,7 +756,7 @@ function renderLogin() {
             ${explorerImg('portrait-card')}
           </div>
 
-          <form class="panel" style="display:grid;gap:10px" onsubmit="event.preventDefault();submitAuth()">
+          <form class="panel" style="display:grid;gap:10px" autocomplete="off" onsubmit="event.preventDefault();submitAuth()">
             <div class="auth-tabs">
               <button type="button" class="gbtn gbtn-sm ${!isReg ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setAuthField('mode','login')">🎒 Masuk Siswa</button>
               <button type="button" class="gbtn gbtn-sm ${isReg ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setAuthField('mode','register')">✨ Daftar Siswa</button>
@@ -767,14 +765,14 @@ function renderLogin() {
             <div>
               <label for="name-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#5f4e3c">Nama Siswa</label>
               <input class="input-journal" id="name-input" type="text" maxlength="20"
-                placeholder="Contoh: Dimas / Aulia" value="${esc(authUI.name)}" autocomplete="username"
+                placeholder="Contoh: Dimas / Aulia" value="${esc(authUI.name)}" autocomplete="off"
                 oninput="authUI.name=this.value">
             </div>
 
             <div>
               <label for="pin-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#5f4e3c">PIN / Password (min. 4 karakter)</label>
               <input class="input-journal" id="pin-input" type="password" maxlength="24"
-                placeholder="Minimal 4 karakter" value="${esc(authUI.pin)}" autocomplete="current-password"
+                placeholder="Minimal 4 karakter" value="${esc(authUI.pin)}" autocomplete="new-password"
                 oninput="authUI.pin=this.value">
             </div>
 
@@ -783,7 +781,7 @@ function renderLogin() {
                 🏫 Kode Kelas Guru <span style="font-weight:500;color:#64748b">(opsional, wajib agar terbaca Guru kelasmu)</span>
               </label>
               <input class="input-journal" id="class-code-input" type="text" maxlength="12"
-                placeholder="Contoh: VII-3 (kosongkan jika mandiri)" value="${esc(authUI.classCode)}"
+                placeholder="Contoh: VII-3 (kosongkan jika mandiri)" value="${esc(authUI.classCode)}" autocomplete="off"
                 style="text-transform:uppercase;letter-spacing:0.06em"
                 oninput="authUI.classCode=this.value.toUpperCase()">
             </div>
@@ -864,23 +862,23 @@ function renderTeacherAuthModal() {
       <button type="button" class="gbtn gbtn-sm ${!isReg ? 'gbtn-red' : 'gbtn-wood'}" onclick="setTeacherAuthField('mode','login')">Masuk Guru</button>
       <button type="button" class="gbtn gbtn-sm ${isReg ? 'gbtn-red' : 'gbtn-wood'}" onclick="setTeacherAuthField('mode','register')">Daftar Guru</button>
     </div>
-    <form style="display:grid;gap:9px" onsubmit="event.preventDefault();submitTeacherAuth()">
+    <form style="display:grid;gap:9px" autocomplete="off" onsubmit="event.preventDefault();submitTeacherAuth()">
       <div>
         <label for="tname-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#5f4e3c">Nama Guru</label>
         <input class="input-journal" id="tname-input" type="text" maxlength="20"
-          placeholder="Contoh: Ibu Sari / Pak Budi" value="${esc(teacherAuthUI.name)}"
+          placeholder="Contoh: Ibu Sari / Pak Budi" value="${esc(teacherAuthUI.name)}" autocomplete="off"
           oninput="teacherAuthUI.name=this.value">
       </div>
       <div>
         <label for="tpin-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#5f4e3c">PIN / Password (min. 4 karakter)</label>
         <input class="input-journal" id="tpin-input" type="password" maxlength="24"
-          placeholder="Minimal 4 karakter" value="${esc(teacherAuthUI.pin)}"
+          placeholder="Minimal 4 karakter" value="${esc(teacherAuthUI.pin)}" autocomplete="new-password"
           oninput="teacherAuthUI.pin=this.value">
       </div>
       <div>
         <label for="tcode-input" style="display:block;font-weight:700;font-size:0.86rem;margin-bottom:3px;color:#b91c1c">Kode Akses Guru (Default: GURU123)</label>
         <input class="input-journal" id="tcode-input" type="text" maxlength="20"
-          placeholder="Masukkan GURU123" value="${esc(teacherAuthUI.teacherCode)}"
+          placeholder="Masukkan GURU123" value="${esc(teacherAuthUI.teacherCode)}" autocomplete="off"
           oninput="teacherAuthUI.teacherCode=this.value">
       </div>
       ${isReg ? `
@@ -889,7 +887,7 @@ function renderTeacherAuthModal() {
             🏫 Buat Kode Kelas Khusus Anda <span style="font-weight:500;color:#64748b">(opsional, kosongkan = otomatis)</span>
           </label>
           <input class="input-journal" id="tclass-input" type="text" maxlength="12"
-            placeholder="Contoh: VII-3 (kosongkan = acak)" value="${esc(teacherAuthUI.classCode)}"
+            placeholder="Contoh: VII-3 (kosongkan = acak)" value="${esc(teacherAuthUI.classCode)}" autocomplete="off"
             style="text-transform:uppercase;letter-spacing:0.06em"
             oninput="teacherAuthUI.classCode=this.value.toUpperCase()">
         </div>` : ''}
@@ -949,6 +947,11 @@ async function performAuth(role, mode, name, pin, teacherCode, classCode, onErr)
   return true;
 }
 
+function resetAuthForms() {
+  Object.assign(authUI, { mode: 'login', role: 'student', name: '', pin: '', teacherCode: '', classCode: '', error: '' });
+  Object.assign(teacherAuthUI, { mode: 'login', name: '', pin: '', teacherCode: '', classCode: '', error: '' });
+}
+
 async function submitAuth() {
   const name = (authUI.name || $('#name-input')?.value || '').trim();
   const pin = (authUI.pin || $('#pin-input')?.value || '').trim();
@@ -962,8 +965,7 @@ async function submitAuth() {
     return false;
   });
   if (!ok) return;
-  authUI.error = '';
-  authUI.pin = '';
+  resetAuthForms();
   if (new Date().getHours() >= 21) state.unlockBadge('night-navigator');
   sendPresenceHeartbeat(true, 'Lobby');
   navigate('lobby');
@@ -984,8 +986,7 @@ async function submitTeacherAuth() {
     return false;
   });
   if (!ok) return;
-  teacherAuthUI.error = '';
-  teacherAuthUI.pin = '';
+  resetAuthForms();
   closeTeacherAuthModal();
   sendPresenceHeartbeat(true, 'Lobby Guru');
   navigate('lobby');
@@ -1002,9 +1003,11 @@ function doLogout() {
   }
   if (typeof broadcastWorldLeave === 'function') broadcastWorldLeave();
   if (typeof worldState !== 'undefined') { worldState.joined = false; worldState.roomCode = ''; }
+  if (typeof stopSnakesTimers === 'function') stopSnakesTimers();
+  if (typeof snakesPvp !== 'undefined') { snakesPvp.myDuel = null; snakesPvp.openDuels = []; snakesPvp.roomCode = ''; }
+  if (typeof pvpState !== 'undefined') { pvpState.myDuel = null; pvpState.openDuels = []; }
   state.clearSession();
-  authUI.mode = 'login';
-  authUI.error = '';
+  resetAuthForms();
   audio.play('click');
   navigate('login');
 }
@@ -3681,17 +3684,29 @@ function runPreloader() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  // Setiap kali web di-refresh, bersihkan sesi lokal & semua input agar selalu mulai ulang dari layar login bersih.
+  resetAuthForms();
+  state.load();
   createParticles();
   audio.tryStartBgm('adventure');
   if (typeof refreshClassBank === 'function') refreshClassBank();
   runPreloader();
   startPresenceLoop();
-  if (state.name) {
-    navigate('lobby');
-    sendPresenceHeartbeat(true, 'Lobby');
-  } else {
-    navigate('login');
-  }
+  navigate('login');
+});
+
+window.addEventListener('pagehide', () => {
+  if (!state.name) return;
+  try {
+    if (window.mqApi?.isFirebaseReady?.()) {
+      window.mqApi.pingPresence?.({ name: state.name, online: false, page: '' });
+    } else if (navigator.sendBeacon) {
+      navigator.sendBeacon(
+        '/api/presence',
+        new Blob([JSON.stringify({ name: state.name, online: false, page: '' })], { type: 'application/json' })
+      );
+    }
+  } catch {}
 });
 
 document.addEventListener('visibilitychange', () => {

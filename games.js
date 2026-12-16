@@ -2,13 +2,12 @@
 // MathQuest: Ular Tangga Matematika, Arena Duel, Kota & Kalkulator
 // ═══════════════════════════════════════════════════════════════════
 
-// ── 1. ULAR TANGGA MATEMATIKA (30-Tile Board + Hop + Duel Arena) ──
+// ── 1. ULAR TANGGA MATEMATIKA (100-Tile Board + 3D Dice + Duel 1v1 Siswa) ──
 let snakesState = {
   runId: 0,
-  mode: 'bot', // 'bot' | 'pvp2' | 'solo'
+  mode: 'bot', // 'bot' | 'pvp' | 'solo'
   vsBot: true,
-  p2Name: 'Pemain 2',
-  turn: 'player', // 'player' | 'bot' (slot 'bot' = P2 saat mode 'pvp2')
+  turn: 'player', // 'player' | 'bot'
   playerPos: 1,
   botPos: 1,
   dice: 1,
@@ -21,26 +20,35 @@ let snakesState = {
 };
 let snakesSpinIv = null;
 let snakesWaitTo = null;
+let snakesPollTimer = null;
+let snakesPvp = {
+  roomCode: '', openDuels: [], myDuel: null,
+  lastRollSeq: 0, lastClashSeq: 0, lastTreasureSeq: 0,
+  rewardedId: '', chosenMove: 'lurus',
+  clashReplay: null, clashTo: null, error: ''
+};
 
 function stopSnakesTimers() {
   snakesState.runId = (snakesState.runId || 0) + 1;
   if (snakesSpinIv) { clearInterval(snakesSpinIv); snakesSpinIv = null; }
   if (snakesWaitTo) { clearTimeout(snakesWaitTo); snakesWaitTo = null; }
+  if (snakesPollTimer) { clearInterval(snakesPollTimer); snakesPollTimer = null; }
+  if (snakesPvp.clashTo) { clearTimeout(snakesPvp.clashTo); snakesPvp.clashTo = null; }
   snakesState.rolling = false;
   snakesState.movingWho = null;
   snakesState.steppingTile = 0;
+  snakesPvp.clashReplay = null;
   if (typeof stopDuelCanvas === 'function') stopDuelCanvas();
 }
 
 function resetSnakes(modeOrBool = snakesState.mode) {
   stopSnakesTimers();
-  const mode = modeOrBool === true ? 'bot' : (modeOrBool === false ? 'solo' : (modeOrBool || 'bot'));
-  const prevP2 = snakesState.p2Name || 'Pemain 2';
+  let mode = modeOrBool === true ? 'bot' : (modeOrBool === false ? 'solo' : (modeOrBool || 'bot'));
+  if (mode === 'pvp2') mode = 'pvp';
   snakesState = {
     runId: snakesState.runId + 1,
     mode,
     vsBot: mode !== 'solo',
-    p2Name: prevP2,
     turn: 'player',
     playerPos: 1,
     botPos: 1,
@@ -48,18 +56,32 @@ function resetSnakes(modeOrBool = snakesState.mode) {
     rolling: false,
     movingWho: null,
     steppingTile: 0,
-    log: mode === 'pvp2'
-      ? `⚔️ Mode Duel 2 Pemain aktif! Giliran ${state.name || 'Pemain 1'} melempar dadu lebih dulu.`
-      : 'Lempar dadu untuk memulai perjalanan menuju Petak 30!',
+    log: mode === 'pvp'
+      ? '⚔️ Mode Duel 1v1 Siswa! Buat meja atau gabung meja teman sekelas di sebelah kanan.'
+      : 'Lempar dadu 3D untuk memulai perjalanan menuju Petak 100!',
     pendingChallenge: null,
     winner: null
   };
+  if (mode === 'pvp') {
+    const defRc = ((typeof worldState !== 'undefined' && worldState.roomCode) || state.classCode || 'UMUM').toUpperCase();
+    snakesPvp.roomCode = (snakesPvp.roomCode || defRc || 'UMUM').toUpperCase();
+    snakesPvp.error = '';
+    startSnakesPvpPolling();
+  }
   if (typeof render === 'function') render();
 }
 
 function snakesActorLabel(who) {
   if (who === 'player') return state.name || 'Kamu';
-  return snakesState.mode === 'pvp2' ? (snakesState.p2Name || 'Pemain 2') : 'Bot Penjelajah';
+  if (snakesState.mode === 'pvp') {
+    const md = snakesPvp.myDuel;
+    if (md) {
+      const amP1 = md.p1?.key === String(state.name || '').trim().toLowerCase();
+      return (amP1 ? md.p2?.name : md.p1?.name) || 'Lawan';
+    }
+    return 'Lawan';
+  }
+  return 'Bot Penjelajah';
 }
 
 const SNAKES_MAX = () => Number((GAME_DATA.snakesBoard && GAME_DATA.snakesBoard.size) || 100);
@@ -119,9 +141,26 @@ function renderSnakesLadders() {
   const cfg = GAME_DATA.snakesBoard;
   const maxTile = SNAKES_MAX();
   const duelTiles = cfg.duels || [];
-  const p1Tag = ss.mode === 'pvp2' ? 'P1' : 'KAMU';
-  const p2Tag = ss.mode === 'pvp2' ? 'P2' : 'BOT';
-  const p2Icon = ss.mode === 'pvp2' ? '🛡️' : '🤖';
+  const isPvp = ss.mode === 'pvp';
+  if (isPvp && !snakesPollTimer) startSnakesPvpPolling();
+  const md = isPvp ? snakesPvp.myDuel : null;
+  const myKey = String(state.name || '').trim().toLowerCase();
+  const pvpInMatch = isPvp && md && (md.status === 'active' || md.status === 'done');
+  const amP1 = pvpInMatch ? (md.p1?.key === myKey) : true;
+  const mySlot = amP1 ? 'p1' : 'p2';
+  const oppSlot = amP1 ? 'p2' : 'p1';
+  const showOppOnBoard = (ss.mode === 'bot') || pvpInMatch;
+
+  if (pvpInMatch && !ss.movingWho) {
+    ss.playerPos = Number(amP1 ? md.p1Pos : md.p2Pos) || 1;
+    ss.botPos = Number(amP1 ? md.p2Pos : md.p1Pos) || 1;
+    if (!ss.rolling) ss.dice = Number(md.dice || 1);
+    ss.log = md.log || ss.log;
+  }
+
+  const p1Tag = 'KAMU';
+  const p2Tag = isPvp ? 'LAWAN' : 'BOT';
+  const p2Icon = isPvp ? '🛡️' : '🤖';
 
   // Build 100 cells (10x10 boustrophedon, top-left = 100)
   const cells = [];
@@ -136,7 +175,7 @@ function renderSnakesLadders() {
       const hasTreasure = cfg.treasures.includes(num);
       const isEnd = num === maxTile;
       const pHere = ss.playerPos === num;
-      const bHere = ss.mode !== 'solo' && ss.botPos === num;
+      const bHere = showOppOnBoard && ss.botPos === num;
 
       let badge = '';
       if (isEnd) badge = '👑';
@@ -172,13 +211,200 @@ function renderSnakesLadders() {
     return `<path d="M ${a.xPct * 10} ${a.yPct * 10} Q ${mx} ${my} ${b.xPct * 10} ${b.yPct * 10}" fill="none" stroke="#dc2626" stroke-width="10" stroke-linecap="round" opacity="0.55"/>`;
   }).join('');
 
-  const canRoll = !ss.rolling && !ss.movingWho && !ss.pendingChallenge && !ss.winner && (ss.turn === 'player' || ss.mode === 'pvp2');
-  let rollText = '🎲 Lempar Dadu!';
-  if (ss.winner) rollText = 'Selesai!';
-  else if (ss.rolling) rollText = 'Dadu Berputar 3D…';
-  else if (ss.movingWho) rollText = 'Melompat…';
-  else if (ss.mode === 'bot' && ss.turn === 'bot') rollText = '🤖 Giliran Bot…';
-  else if (ss.mode === 'pvp2') rollText = `🎲 Lempar (${ss.turn === 'player' ? 'P1' : 'P2'})!`;
+  let sideBody = '';
+  if (isPvp && !pvpInMatch) {
+    const others = (snakesPvp.openDuels || []).filter(d => d.p1Key !== myKey);
+    sideBody = `
+      <div style="display:grid;gap:8px;padding:10px;border-radius:10px;background:#fff8eb;border:2px solid #d4b483">
+        <b style="color:#543211;font-size:0.9rem">🏠 Meja Duel 1v1 Siswa vs Siswa</b>
+        <form style="display:flex;gap:6px" onsubmit="event.preventDefault();refreshSnakesPvpState($('#slPvpRoomInput')?.value)">
+          <input class="input-journal" id="slPvpRoomInput" maxlength="12" value="${esc(snakesPvp.roomCode)}"
+            placeholder="Kode Meja / Kelas (Cth: VII-3)" style="padding:7px 9px;font-size:0.84rem;text-transform:uppercase">
+          <button class="gbtn gbtn-gold gbtn-sm" type="submit">🔍 Cari</button>
+        </form>
+        ${snakesPvp.error ? `<div style="color:#b91c1c;font-weight:700;font-size:0.82rem">${esc(snakesPvp.error)}</div>` : ''}
+        ${md && md.status === 'waiting' ? `
+          <div style="padding:10px;border-radius:9px;background:#fef3c7;border:2px solid #d97706;display:grid;gap:6px;text-align:center;font-size:0.84rem">
+            <b>⏳ Menunggu teman bergabung di Meja ${esc(md.roomCode)}…</b>
+            <button class="gbtn gbtn-red gbtn-sm" onclick="cancelOrLeaveSnakesPvp()">❌ Batalkan Meja</button>
+          </div>` : `
+          <button class="gbtn gbtn-green gbtn-sm gbtn-full" onclick="createSnakesPvpTable()">🎲 Buat Meja Ular Tangga 1v1</button>`}
+      </div>
+      <div style="display:grid;gap:6px;max-height:210px;overflow-y:auto">
+        <b style="color:#543211;font-size:0.85rem">📋 Meja Terbuka di ${esc(snakesPvp.roomCode)} (${others.length})</b>
+        ${others.map(d => {
+          const pet = petIconFromEq(d.p1Equipped);
+          return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:9px;background:#fffdf7;border:1.5px solid #dec394">
+              <div style="font-size:0.84rem"><b>🎲 ${esc(d.p1Name)} ${pet}</b><div style="font-size:0.75rem;color:var(--ink-soft)">Papan 100 Petak · 1v1</div></div>
+              <button class="gbtn gbtn-gold gbtn-sm" onclick="acceptSnakesPvpTable('${esc(d.id)}')">⚔️ Gabung!</button>
+            </div>`;
+        }).join('') || '<p style="font-size:0.82rem;color:var(--ink-soft)">Belum ada teman membuat meja di kode ini. Klik Buat Meja lalu suruh temanmu klik Gabung!</p>'}
+      </div>`;
+  } else {
+    const isMyPvpTurn = pvpInMatch && md.status === 'active' && md.turn === mySlot && !md.pendingEvent && !snakesPvp.clashReplay;
+    const isOppPvpTurn = pvpInMatch && md.status === 'active' && !isMyPvpTurn;
+    const pvpDone = pvpInMatch && md.status === 'done';
+    const isLocalDone = !isPvp && !!ss.winner;
+    const canRoll = isPvp
+      ? (isMyPvpTurn && !ss.rolling && !ss.movingWho)
+      : (!ss.rolling && !ss.movingWho && !ss.pendingChallenge && !ss.winner && ss.turn === 'player');
+
+    let rollText = '🎲 Lempar Dadu!';
+    if (pvpDone || isLocalDone) rollText = 'Selesai!';
+    else if (ss.rolling) rollText = 'Dadu Berputar 3D…';
+    else if (ss.movingWho) rollText = 'Melompat…';
+    else if (isPvp) {
+      if (md.pendingEvent) rollText = '⚔️ Selesaikan Tantangan!';
+      else rollText = isMyPvpTurn ? '🎲 Giliranmu! Lempar!' : `⏳ Giliran ${esc(snakesActorLabel('bot'))}…`;
+    } else if (ss.mode === 'bot' && ss.turn === 'bot') {
+      rollText = '🤖 Giliran Bot…';
+    }
+
+    const oppName = snakesActorLabel('bot');
+    const pvpWaitMsg = (pvpInMatch && md.pendingEvent && md.pendingEvent.slot && md.pendingEvent.slot !== mySlot)
+      ? `<div style="padding:7px 9px;border-radius:8px;background:#fef3c7;border:1.5px solid #f59e0b;font-size:0.82rem;font-weight:700;color:#78350f">⏳ ${esc(oppName)} sedang menjawab tantangan ${md.pendingEvent.type === 'ladder' ? 'Tangga 🪜' : 'Ular 🐍'}…</div>`
+      : '';
+
+    sideBody = `
+      <div class="sl-status-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <span>${state.avatarIcon} <b>${esc(state.name)}</b>: Petak <b class="tnum">${ss.playerPos}/${maxTile}</b></span>
+          ${((isPvp && md.status === 'active' && md.turn === mySlot) || (!isPvp && ss.mode !== 'solo' && ss.turn === 'player' && !ss.winner))
+            ? '<span style="font-size:0.74rem;color:#15803d;font-weight:800">● Giliranmu</span>' : ''}
+        </div>
+        ${showOppOnBoard ? `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <span>${p2Icon} <b>${esc(oppName)}</b>: Petak <b class="tnum">${ss.botPos}/${maxTile}</b></span>
+            ${((isPvp && md.status === 'active' && md.turn === oppSlot) || (!isPvp && ss.turn === 'bot' && !ss.winner))
+              ? '<span style="font-size:0.74rem;color:#b91c1c;font-weight:800">● Giliran</span>' : ''}
+          </div>` : ''}
+      </div>
+      ${pvpWaitMsg}
+      <div class="sl-dice-area">
+        ${renderDice3D(ss.dice, ss.rolling)}
+        <button class="gbtn gbtn-gold gbtn-lg gbtn-full" onclick="rollSnakesDice()" ${canRoll ? '' : 'disabled'}>
+          ${rollText}
+        </button>
+      </div>
+      <div class="sl-log">${ss.log}</div>
+      ${pvpDone ? `
+        <div style="padding:10px;border-radius:9px;background:${md.winner === myKey ? '#ecfdf5' : '#fef2f2'};border:2px solid ${md.winner === myKey ? '#16a34a' : '#dc2626'};text-align:center;font-weight:800;color:${md.winner === myKey ? '#166534' : '#991b1b'}">
+          ${md.winner === myKey ? '🏆 KAMU MENANG DUEL 1v1! (+150 🪙)' : `🏆 ${esc(oppName)} Menang! (+30 🪙)`}
+        </div>
+        <button class="gbtn gbtn-green gbtn-full" onclick="cancelOrLeaveSnakesPvp()">🔄 Cari Lawan Lagi</button>
+      ` : (isPvp ? `
+        <button class="gbtn gbtn-wood gbtn-sm gbtn-full" onclick="cancelOrLeaveSnakesPvp()">↩️ Keluar Meja 1v1</button>
+      ` : (ss.winner ? `<button class="gbtn gbtn-green gbtn-full" onclick="resetSnakes(snakesState.mode)">🔄 Main Lagi</button>` : ''))}`;
+  }
+
+  let modalHtml = '';
+  let pvpClashCanvasCfg = null;
+  if (isPvp && snakesPvp.clashReplay) {
+    const cr = snakesPvp.clashReplay;
+    const oppName = snakesActorLabel('bot');
+    const myOk = amP1 ? cr.p1Ok : cr.p2Ok;
+    modalHtml = `
+      <div class="modal-backdrop">
+        <div class="panel modal-card" style="max-width:620px;gap:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <h2 style="font-family:var(--f-display);color:#b91c1c;font-size:1.38rem">⚡ Pertarungan Petak ${cr.tile}!</h2>
+            <span class="badge-pill" style="font-size:0.75rem">${esc(state.name)} vs ${esc(oppName)}</span>
+          </div>
+          <div class="sl-duel-stage"><canvas id="snakesDuelCanvas" width="800" height="265"></canvas></div>
+          <div class="explain-box ${myOk ? '' : 'wrong'}" style="text-align:center;font-weight:700">${esc(cr.note)}</div>
+        </div>
+      </div>`;
+    pvpClashCanvasCfg = {
+      canvasId: 'snakesDuelCanvas', page: 'snakes',
+      leftSrc: 'assets/fighter-hero.png', rightSrc: 'assets/fighter-hero.png',
+      leftName: `🤠 ${state.name}`, rightName: `🛡️ ${oppName}`,
+      leftEq: state.equipped || {}, rightEq: (amP1 ? md.p2?.equipped : md.p1?.equipped) || {}, doneState: ''
+    };
+  } else if (pvpInMatch && md.status === 'active' && md.pendingEvent && !ss.movingWho) {
+    const pe = md.pendingEvent;
+    if (pe.type === 'clash') {
+      const oppName = snakesActorLabel('bot');
+      const oppObj = amP1 ? md.p2 : md.p1;
+      const q = pe.q || window.generateQuestion('bilangan-bulat');
+      modalHtml = `
+        <div class="modal-backdrop">
+          <div class="panel modal-card" style="max-width:620px;gap:10px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <h2 style="font-family:var(--f-display);color:#b91c1c;font-size:1.38rem">
+                ⚔️ ${pe.clashCollision ? 'Tabrakan Siswa vs Siswa!' : 'Duel Ular Tangga 1v1!'} (Petak ${pe.tile})
+              </h2>
+              <span class="badge-pill" style="font-size:0.75rem">${esc(state.name)} vs ${esc(oppName)}</span>
+            </div>
+            <div class="sl-duel-stage"><canvas id="snakesDuelCanvas" width="800" height="265"></canvas></div>
+            ${pe.mySubmitted ? `
+              <div style="text-align:center;padding:12px;font-weight:700;color:#0f5f7d">
+                ⏳ Jurus &amp; jawabanmu sudah terkirim! Menunggu <b>${esc(oppName)}</b> menyelesaikan duel…
+              </div>
+            ` : `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <b style="font-size:0.88rem;color:#543211">Pilih Jurus lalu Jawab Soal Bersamaan!</b>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  ${DUEL_MOVES.map(m => `
+                    <button class="gbtn gbtn-sm ${snakesPvp.chosenMove === m.id ? 'gbtn-gold' : 'gbtn-wood'}"
+                      onclick="snakesPvp.chosenMove='${m.id}';audio.play('click');renderSnakesLadders()">
+                      ${m.icon} ${m.name}
+                    </button>`).join('')}
+                  <button class="gbtn gbtn-wood gbtn-sm" onclick="openCalcModal()">🧮</button>
+                  <button class="gbtn gbtn-wood gbtn-sm" onclick="openScratchpadModal('Duel 1v1')">✏️</button>
+                </div>
+              </div>
+              <div class="q-box">${formatMathHTML(q.text)}</div>
+              <div class="opts-grid">
+                ${q.options.map((opt, i) => `
+                  <button class="opt-btn" onclick="submitSnakesPvpClashAnswer(${i})">
+                    <span class="opt-key">${LABELS[i]}</span>
+                    <span>${formatMathHTML(opt)}</span>
+                  </button>`).join('')}
+              </div>`}
+          </div>
+        </div>`;
+      pvpClashCanvasCfg = {
+        canvasId: 'snakesDuelCanvas', page: 'snakes',
+        leftSrc: 'assets/fighter-hero.png', rightSrc: 'assets/fighter-hero.png',
+        leftName: `🤠 ${state.name}`, rightName: `🛡️ ${oppName}`,
+        leftEq: state.equipped || {}, rightEq: (oppObj && oppObj.equipped) || {}, doneState: ''
+      };
+    } else if ((pe.type === 'ladder' || pe.type === 'snake') && pe.slot === mySlot && !ss.movingWho) {
+      const q = pe.q || window.generateQuestion('bilangan-bulat');
+      const isLadder = pe.type === 'ladder';
+      modalHtml = `
+        <div class="modal-backdrop">
+          <div class="panel modal-card" style="gap:12px">
+            <h2 style="font-family:var(--f-display);color:${isLadder ? '#15803d' : '#b91c1c'};font-size:1.5rem">
+              ${isLadder ? `🪜 Tangga Menuju Petak ${pe.to}!` : `🐍 Serangan Ular di Petak ${pe.from}!`}
+            </h2>
+            <p style="font-size:0.94rem">
+              ${isLadder
+                ? 'Jawab soal ini dengan BENAR untuk langsung memanjat tangga!'
+                : `Jawab dengan BENAR untuk bertahan di Petak ${pe.from}, atau meluncur ke Petak ${pe.to}!`}
+            </p>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <span style="font-size:0.84rem;color:var(--ink-soft);font-weight:600">Alat bantu:</span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button class="gbtn gbtn-wood gbtn-sm" onclick="openCalcModal()">🧮 Kalkulator</button>
+                <button class="gbtn gbtn-wood gbtn-sm" onclick="openScratchpadModal('Ular Tangga 1v1')">✏️ Kertas Hitung</button>
+              </div>
+            </div>
+            <div class="q-box">${formatMathHTML(q.text)}</div>
+            <div class="opts-grid">
+              ${q.options.map((opt, i) => `
+                <button class="opt-btn" onclick="answerSnakesPvpChallenge(${i})">
+                  <span class="opt-key">${LABELS[i]}</span>
+                  <span>${formatMathHTML(opt)}</span>
+                </button>`).join('')}
+            </div>
+          </div>
+        </div>`;
+    }
+  } else if (ss.pendingChallenge) {
+    modalHtml = renderSnakesModal();
+  }
 
   app().innerHTML = `
     <div class="wrap">
@@ -196,65 +422,35 @@ function renderSnakesLadders() {
 
         <aside class="panel sl-side">
           <h2 class="gh wood" style="font-size:1.75rem;margin-bottom:2px">🎲 Ular Tangga 100</h2>
-          <p class="heading-sub" style="font-size:0.9rem;color:var(--ink-soft)">
-            Capai <b>Petak ${maxTile}</b> lebih dulu! Taklukkan <b>Tangga (🪜)</b>, hindari <b>Ular (🐍)</b>, dan menangkan <b>Duel (⚔️)</b> di petak arena atau saat bertemu lawan!
+          <p class="heading-sub" style="font-size:0.88rem;color:var(--ink-soft)">
+            Capai <b>Petak ${maxTile}</b> lebih dulu! Taklukkan <b>Tangga (🪜)</b>, hindari <b>Ular (🐍)</b>, dan adu jurus <b>Duel Siswa vs Siswa (⚔️)</b>!
           </p>
 
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="gbtn gbtn-sm ${ss.mode === 'bot' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes('bot')">🤖 Lawan Bot</button>
-            <button class="gbtn gbtn-sm ${ss.mode === 'pvp2' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes('pvp2')">⚔️ Duel 2P</button>
+            <button class="gbtn gbtn-sm ${ss.mode === 'pvp' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes('pvp')">⚔️ Duel 1v1 Siswa</button>
             <button class="gbtn gbtn-sm ${ss.mode === 'solo' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="resetSnakes('solo')">🧭 Solo</button>
           </div>
 
-          <div class="sl-status-box">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-              <span>${state.avatarIcon} <b>${esc(state.name)}</b>: Petak <b class="tnum">${ss.playerPos}/${maxTile}</b></span>
-              ${ss.mode !== 'solo' && ss.turn === 'player' && !ss.winner ? '<span style="font-size:0.74rem;color:#15803d;font-weight:800">● Giliran</span>' : ''}
-            </div>
-            ${ss.mode !== 'solo' ? `
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                <span>${p2Icon} <b>${esc(snakesActorLabel('bot'))}</b>: Petak <b class="tnum">${ss.botPos}/${maxTile}</b></span>
-                ${ss.turn === 'bot' && !ss.winner ? '<span style="font-size:0.74rem;color:#b91c1c;font-weight:800">● Giliran</span>' : ''}
-              </div>` : ''}
-          </div>
-
-          ${ss.mode === 'pvp2' && !ss.winner ? `
-            <div style="display:flex;gap:6px;align-items:center">
-              <label for="slP2Input" style="font-size:0.78rem;font-weight:700;color:#543211;white-space:nowrap">Nama P2:</label>
-              <input class="input-journal" id="slP2Input" maxlength="16" value="${esc(ss.p2Name)}"
-                placeholder="Pemain 2" style="padding:5px 9px;font-size:0.84rem;text-align:left"
-                oninput="snakesState.p2Name=this.value.slice(0,16)||'Pemain 2'">
-            </div>` : ''}
-
-          <div class="sl-dice-area">
-            ${renderDice3D(ss.dice, ss.rolling)}
-            <button class="gbtn gbtn-gold gbtn-lg gbtn-full"
-              onclick="rollSnakesDice()"
-              ${canRoll ? '' : 'disabled'}>
-              ${rollText}
-            </button>
-          </div>
-
-          <div class="sl-log">${ss.log}</div>
-
-          ${ss.winner ? `
-            <button class="gbtn gbtn-green gbtn-full" onclick="resetSnakes(snakesState.mode)">🔄 Main Lagi</button>` : ''}
+          ${sideBody}
         </aside>
       </div>
 
-      ${ss.pendingChallenge ? renderSnakesModal() : ''}
+      ${modalHtml}
     </div>`;
 
-  if (ss.pendingChallenge && ss.pendingChallenge.type === 'duel') {
+  if (pvpClashCanvasCfg) {
+    syncDuelStageCanvas(pvpClashCanvasCfg);
+  } else if (ss.pendingChallenge && ss.pendingChallenge.type === 'duel') {
     const ch = ss.pendingChallenge;
     const isP1Attacker = ch.who === 'player';
     syncDuelStageCanvas({
       canvasId: 'snakesDuelCanvas',
       page: 'snakes',
       leftSrc: 'assets/fighter-hero.png',
-      rightSrc: ss.mode === 'pvp2' ? 'assets/fighter-hero.png' : 'assets/fighter-bulat.png',
-      leftName: isP1Attacker ? `🤠 ${state.name}` : `🛡️ ${snakesActorLabel('bot')}`,
-      rightName: isP1Attacker ? `${ss.mode === 'pvp2' ? '🛡️' : '🤖'} ${snakesActorLabel('bot')}` : `🤠 ${state.name}`,
+      rightSrc: 'assets/fighter-bulat.png',
+      leftName: isP1Attacker ? `🤠 ${state.name}` : '🤖 Bot Penjelajah',
+      rightName: isP1Attacker ? '🤖 Bot Penjelajah' : `🤠 ${state.name}`,
       leftEq: isP1Attacker ? (state.equipped || {}) : {},
       rightEq: isP1Attacker ? {} : (state.equipped || {}),
       doneState: ''
@@ -495,10 +691,11 @@ function resolveSnakesLanding(who, target, roll, runId) {
 
 function rollSnakesDice() {
   const ss = snakesState;
+  if (ss.mode === 'pvp') return rollSnakesPvpDice();
   const maxTile = SNAKES_MAX();
   if (ss.rolling || ss.movingWho || ss.winner || ss.pendingChallenge) return;
-  if (ss.turn !== 'player' && ss.mode !== 'pvp2') return;
-  const activeWho = ss.mode === 'pvp2' ? ss.turn : 'player';
+  if (ss.turn !== 'player') return;
+  const activeWho = 'player';
   if (ss.playerPos === 1 && ss.botPos === 1 && ss.turn === 'player') {
     state.recordModePlay('snakes');
     state.save('Ular Tangga 100');
@@ -697,6 +894,275 @@ function advanceSnakesTurn(justMovedWho, runId = snakesState.runId, forcedNextTu
       });
     }, 340);
   }, 620);
+}
+
+// ── Online 1v1 Multiplayer Ular Tangga (Siswa vs Siswa) ─────────
+function startSnakesPvpPolling() {
+  if (snakesPollTimer) clearInterval(snakesPollTimer);
+  if (snakesPvp.roomCode) refreshSnakesPvpState();
+  snakesPollTimer = setInterval(() => {
+    if (currentPage === 'snakes' && snakesState.mode === 'pvp' && snakesPvp.roomCode) {
+      refreshSnakesPvpState();
+    }
+  }, 900);
+}
+
+function applySnakesPvpSnapshot(md, forceRender = false) {
+  const prev = snakesPvp.myDuel;
+  snakesPvp.myDuel = md || null;
+  if (!md) {
+    if (forceRender && currentPage === 'snakes') renderSnakesLadders();
+    return;
+  }
+  const myKey = String(state.name || '').trim().toLowerCase();
+  const amP1 = md.p1?.key === myKey;
+  const mySlot = amP1 ? 'p1' : 'p2';
+  const oppObj = amP1 ? md.p2 : md.p1;
+  const serverMyPos = Number(amP1 ? md.p1Pos : md.p2Pos) || 1;
+  const serverOppPos = Number(amP1 ? md.p2Pos : md.p1Pos) || 1;
+
+  if (md.lastTreasure && md.lastTreasure.seq > snakesPvp.lastTreasureSeq) {
+    snakesPvp.lastTreasureSeq = md.lastTreasure.seq;
+    if (md.lastTreasure.slot === mySlot) {
+      state.addCoins(25);
+      state.save();
+      audio.play('coin');
+    }
+  }
+
+  if (md.lastClash && md.lastClash.seq > snakesPvp.lastClashSeq) {
+    snakesPvp.lastClashSeq = md.lastClash.seq;
+    const lc = md.lastClash;
+    const myOk = amP1 ? lc.p1Ok : lc.p2Ok;
+    const myDmg = amP1 ? lc.p1Dmg : lc.p2Dmg;
+    const oppDmg = amP1 ? lc.p2Dmg : lc.p1Dmg;
+    const myMove = amP1 ? lc.p1Move : lc.p2Move;
+    const oppMove = amP1 ? lc.p2Move : lc.p1Move;
+    if (lc.winnerSlot === mySlot) {
+      state.addCoins(35);
+      state.save();
+      createConfetti(18);
+    }
+    snakesPvp.clashReplay = lc;
+    if (snakesPvp.clashTo) clearTimeout(snakesPvp.clashTo);
+    triggerDuelClash(myDmg, oppDmg, myMove, oppMove);
+    audio.play(myOk ? 'slash' : 'shield');
+    setTimeout(() => audio.play(myOk ? 'clash' : 'wrong'), 340);
+    if (currentPage === 'snakes') renderSnakesLadders();
+    snakesPvp.clashTo = setTimeout(() => {
+      snakesPvp.clashReplay = null;
+      stopDuelCanvas();
+      if (currentPage === 'snakes') renderSnakesLadders();
+    }, 1500);
+  }
+
+  if (md.status === 'done' && snakesPvp.rewardedId !== md.id) {
+    snakesPvp.rewardedId = md.id;
+    if (md.winner === myKey) {
+      state.recordModePlay('snakesWins');
+      state.addCoins(150);
+      audio.play('victory');
+      createConfetti(42);
+    } else {
+      state.addCoins(30);
+      audio.play('coin');
+    }
+    state.save('Ular Tangga 1v1');
+  }
+
+  if (md.rollSeq > snakesPvp.lastRollSeq) {
+    snakesPvp.lastRollSeq = md.rollSeq;
+    const moverWho = md.lastMover === mySlot ? 'player' : 'bot';
+    const fromTile = Number(md.lastFrom || 1);
+    const toTile = Number(md.lastLand || 1);
+    snakesState.dice = Number(md.dice || 1);
+    snakesState.log = md.log || snakesState.log;
+    if (toTile !== fromTile) {
+      const runId = snakesState.runId;
+      hopSnakesToken(moverWho, fromTile, toTile, runId, () => {
+        if (runId !== snakesState.runId || currentPage !== 'snakes') return;
+        const cur = snakesPvp.myDuel || md;
+        const nowAmP1 = cur.p1?.key === myKey;
+        snakesState.playerPos = Number(nowAmP1 ? cur.p1Pos : cur.p2Pos) || 1;
+        snakesState.botPos = Number(nowAmP1 ? cur.p2Pos : cur.p1Pos) || 1;
+        snakesState.dice = Number(cur.dice || 1);
+        renderSnakesLadders();
+      });
+      return;
+    }
+  }
+
+  if (!snakesState.movingWho) {
+    snakesState.playerPos = serverMyPos;
+    snakesState.botPos = serverOppPos;
+    snakesState.dice = Number(md.dice || 1);
+    snakesState.log = md.log || snakesState.log;
+  }
+
+  const prevPe = prev?.pendingEvent;
+  const curPe = md.pendingEvent;
+  const changed = forceRender
+    || !prev
+    || prev.status !== md.status
+    || prev.turn !== md.turn
+    || prev.rollSeq !== md.rollSeq
+    || prev.p1Pos !== md.p1Pos
+    || prev.p2Pos !== md.p2Pos
+    || prev.clashSeq !== md.clashSeq
+    || Boolean(prevPe) !== Boolean(curPe)
+    || prevPe?.type !== curPe?.type
+    || prevPe?.mySubmitted !== curPe?.mySubmitted
+    || (oppObj && prev.p2?.key !== md.p2?.key);
+
+  if (changed && currentPage === 'snakes' && !snakesState.movingWho) {
+    renderSnakesLadders();
+  }
+}
+
+async function refreshSnakesPvpState(explicitCode = '') {
+  const rc = (explicitCode || snakesPvp.roomCode || 'UMUM').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'UMUM';
+  snakesPvp.roomCode = rc;
+  try {
+    const data = await mqApi.snakesState(rc, state.name);
+    if (!data || !data.ok) {
+      snakesPvp.error = (data && data.error) || 'Gagal memuat meja duel.';
+      if (currentPage === 'snakes' && document.activeElement?.id !== 'slPvpRoomInput') renderSnakesLadders();
+      return;
+    }
+    snakesPvp.error = '';
+    const prevOpenSig = (snakesPvp.openDuels || []).map(d => d.id).join(',');
+    const nextOpen = data.openDuels || [];
+    const nextOpenSig = nextOpen.map(d => d.id).join(',');
+    snakesPvp.openDuels = nextOpen;
+
+    const prevExist = Boolean(snakesPvp.myDuel);
+    const nextExist = Boolean(data.myDuel);
+    const forceListUpdate = (prevOpenSig !== nextOpenSig || prevExist !== nextExist)
+      && document.activeElement?.id !== 'slPvpRoomInput';
+    applySnakesPvpSnapshot(data.myDuel || null, forceListUpdate);
+  } catch {
+    snakesPvp.error = 'Server Ular Tangga 1v1 belum merespons.';
+    if (currentPage === 'snakes' && document.activeElement?.id !== 'slPvpRoomInput') renderSnakesLadders();
+  }
+}
+
+async function createSnakesPvpTable() {
+  const inp = $('#slPvpRoomInput');
+  const rc = (inp?.value || snakesPvp.roomCode || 'UMUM').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || 'UMUM';
+  snakesPvp.roomCode = rc;
+  snakesPvp.error = '';
+  const qs = Array.from({ length: 36 }, () => window.generateQuestion(rand(islands).id));
+  audio.play('click');
+  try {
+    const d = await mqApi.snakesChallenge({ roomCode: rc, name: state.name, avatar: state.avatar, equipped: state.equipped, questions: qs });
+    if (!d || !d.ok) { snakesPvp.error = (d && d.error) || 'Gagal membuat meja.'; return renderSnakesLadders(); }
+    snakesPvp.lastRollSeq = 0;
+    snakesPvp.lastClashSeq = 0;
+    snakesPvp.lastTreasureSeq = 0;
+    snakesPvp.rewardedId = '';
+    snakesPvp.myDuel = d.duel;
+    startSnakesPvpPolling();
+    renderSnakesLadders();
+  } catch {
+    snakesPvp.error = 'Tidak terhubung ke server Duel 1v1.';
+    renderSnakesLadders();
+  }
+}
+
+async function acceptSnakesPvpTable(duelId) {
+  audio.play('click');
+  try {
+    const d = await mqApi.snakesAccept({ duelId, name: state.name, avatar: state.avatar, equipped: state.equipped });
+    if (!d || !d.ok) { snakesPvp.error = (d && d.error) || 'Gagal bergabung ke meja.'; return renderSnakesLadders(); }
+    snakesPvp.lastRollSeq = d.duel?.rollSeq || 0;
+    snakesPvp.lastClashSeq = d.duel?.clashSeq || 0;
+    snakesPvp.lastTreasureSeq = 0;
+    snakesPvp.rewardedId = '';
+    state.recordModePlay('snakes');
+    state.save('Ular Tangga 1v1');
+    startSnakesPvpPolling();
+    applySnakesPvpSnapshot(d.duel, true);
+  } catch {
+    snakesPvp.error = 'Gagal bergabung ke meja duel.';
+    renderSnakesLadders();
+  }
+}
+
+async function rollSnakesPvpDice() {
+  const md = snakesPvp.myDuel;
+  if (!md || md.status !== 'active' || md.pendingEvent || snakesState.rolling || snakesState.movingWho) return;
+  const runId = snakesState.runId;
+  snakesState.rolling = true;
+  audio.play('click');
+  renderSnakesLadders();
+  try {
+    await new Promise(res => setTimeout(res, 560));
+    if (runId !== snakesState.runId || currentPage !== 'snakes') { snakesState.rolling = false; return; }
+    const d = await mqApi.snakesRoll({ duelId: md.id, name: state.name });
+    snakesState.rolling = false;
+    if (d && d.ok && d.duel) {
+      audio.play('coin');
+      applySnakesPvpSnapshot(d.duel, true);
+    } else {
+      snakesPvp.error = (d && d.error) || 'Gagal melempar dadu.';
+      renderSnakesLadders();
+    }
+  } catch {
+    snakesState.rolling = false;
+    renderSnakesLadders();
+  }
+}
+
+async function answerSnakesPvpChallenge(idx) {
+  const md = snakesPvp.myDuel;
+  const pe = md?.pendingEvent;
+  if (!md || !pe || pe.type === 'clash') return;
+  const ok = idx === Number(pe.q?.correct);
+  state.totalAnswered++;
+  state.recordTopicAnswer(pe.q?.topic, ok);
+  if (ok) {
+    state.totalCorrect++;
+    state.addCoins(pe.type === 'ladder' ? 30 : 20);
+    audio.play('correct');
+    createConfetti(18);
+  } else {
+    audio.play('wrong');
+  }
+  state.save('Ular Tangga 1v1');
+  try {
+    const d = await mqApi.snakesAnswer({ duelId: md.id, name: state.name, answerIdx: idx });
+    if (d && d.ok && d.duel) applySnakesPvpSnapshot(d.duel, true);
+  } catch {}
+}
+
+async function submitSnakesPvpClashAnswer(idx) {
+  const md = snakesPvp.myDuel;
+  const pe = md?.pendingEvent;
+  if (!md || !pe || pe.type !== 'clash' || pe.mySubmitted) return;
+  const ok = idx === Number(pe.q?.correct);
+  state.totalAnswered++;
+  state.recordTopicAnswer(pe.q?.topic, ok);
+  if (ok) state.totalCorrect++;
+  state.save('Duel Ular Tangga 1v1');
+  audio.play('click');
+  try {
+    const d = await mqApi.snakesAnswer({ duelId: md.id, name: state.name, answerIdx: idx, moveId: snakesPvp.chosenMove });
+    if (d && d.ok && d.duel) applySnakesPvpSnapshot(d.duel, true);
+  } catch {}
+}
+
+async function cancelOrLeaveSnakesPvp() {
+  const md = snakesPvp.myDuel;
+  snakesPvp.myDuel = null;
+  snakesPvp.clashReplay = null;
+  snakesPvp.lastRollSeq = 0;
+  snakesPvp.lastClashSeq = 0;
+  stopDuelCanvas();
+  if (md && md.id) {
+    try { await mqApi.snakesCancel({ duelId: md.id }); } catch {}
+  }
+  refreshSnakesPvpState(snakesPvp.roomCode);
+  renderSnakesLadders();
 }
 
 // ── 2. ARENA DUEL STRATEGI (Bot Guru & Duel Cepat 1v1 Room) ───────

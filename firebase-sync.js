@@ -215,6 +215,61 @@
     };
   }
 
+  const SNAKES_BOARD_CFG = {
+    size: 100,
+    ladders: { 4: 25, 13: 46, 28: 55, 42: 63, 50: 69, 62: 81, 74: 92 },
+    snakes: { 27: 5, 40: 3, 54: 31, 66: 45, 76: 58, 89: 53, 97: 78 },
+    treasures: new Set([9, 19, 36, 60, 84]),
+    duels: new Set([15, 35, 57, 71, 86, 94])
+  };
+
+  function snakesNextQuestion(duel) {
+    const qs = Array.isArray(duel.questions) ? duel.questions : [];
+    if (!qs.length) return null;
+    const idx = Number(duel.qCursor || 0) % qs.length;
+    duel.qCursor = idx + 1;
+    return qs[idx];
+  }
+
+  function snakesPublicView(duel, viewerKey) {
+    const mySlot = duel.p1?.key === viewerKey ? 'p1' : (duel.p2?.key === viewerKey ? 'p2' : '');
+    const pe = duel.pendingEvent || null;
+    const isClash = pe && pe.type === 'clash';
+    const clashSub = isClash ? Boolean(mySlot && pe.submissions && pe.submissions[mySlot]) : false;
+    return {
+      id: duel.id,
+      roomCode: duel.roomCode,
+      status: duel.status,
+      p1: duel.p1,
+      p2: duel.p2 || null,
+      p1Pos: Number(duel.p1Pos || 1),
+      p2Pos: Number(duel.p2Pos || 1),
+      turn: duel.turn || 'p1',
+      dice: Number(duel.dice || 1),
+      rollSeq: Number(duel.rollSeq || 0),
+      lastMover: duel.lastMover || '',
+      lastFrom: Number(duel.lastFrom || 1),
+      lastLand: Number(duel.lastLand || 1),
+      lastTreasure: duel.lastTreasure || null,
+      log: duel.log || '',
+      pendingEvent: pe ? {
+        type: pe.type,
+        slot: pe.slot || '',
+        initiatorSlot: pe.initiatorSlot || '',
+        from: pe.from || pe.tile || 1,
+        to: pe.to || 1,
+        tile: pe.tile || pe.from || 1,
+        clashCollision: !!pe.clashCollision,
+        q: pe.q || null,
+        mySubmitted: clashSub
+      } : null,
+      clashSeq: Number(duel.clashSeq || 0),
+      lastClash: duel.lastClash || null,
+      winner: duel.winner || '',
+      updatedAt: duel.updatedAt
+    };
+  }
+
   window.mqApi = {
     isFirebaseReady: () => fbReady,
     getFirebaseError: () => fbError,
@@ -837,6 +892,269 @@
         })).data;
       }
       if (duelId) await fbDb.collection('mq_duels').doc(String(duelId)).delete().catch(() => {});
+      return { ok: true };
+    },
+
+    async snakesState(roomCode, name) {
+      const rc = cleanCode(roomCode || 'UMUM') || 'UMUM';
+      if (!fbReady) {
+        return (await apiJson(`/api/snakes/state?room=${encodeURIComponent(rc)}&name=${encodeURIComponent(name)}`)).data;
+      }
+      const who = String(name || '').trim().toLowerCase();
+      const qSnap = await fbDb.collection('mq_snakes_duels').where('roomCode', '==', rc).get();
+      const t = nowSec();
+      const openDuels = [];
+      let myDuel = null;
+      const cleanJobs = [];
+      qSnap.forEach(doc => {
+        const d = doc.data();
+        if (t - Number(d.updatedAt || 0) > 1800) {
+          cleanJobs.push(doc.ref.delete().catch(() => {}));
+          return;
+        }
+        const isMine = who && (d.p1?.key === who || d.p2?.key === who);
+        if (isMine && (!myDuel || Number(d.updatedAt) > Number(myDuel.updatedAt))) {
+          myDuel = snakesPublicView(d, who);
+        }
+        if (d.status === 'waiting') {
+          openDuels.push({ id: d.id, roomCode: rc, p1Name: d.p1.name, p1Key: d.p1.key, p1Equipped: d.p1.equipped || {} });
+        }
+      });
+      if (cleanJobs.length) Promise.all(cleanJobs).catch(() => {});
+      return { ok: true, roomCode: rc, openDuels, myDuel };
+    },
+
+    async snakesChallenge(payload) {
+      const rc = cleanCode(payload.roomCode || 'UMUM') || 'UMUM';
+      if (!fbReady) {
+        return (await apiJson('/api/snakes/challenge', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, payload, { roomCode: rc }))
+        })).data;
+      }
+      const key = String(payload.name || '').trim().toLowerCase();
+      const prevSnap = await fbDb.collection('mq_snakes_duels').where('roomCode', '==', rc).get();
+      const delJobs = [];
+      prevSnap.forEach(doc => {
+        const d = doc.data();
+        if (d.status === 'waiting' && d.p1?.key === key) delJobs.push(doc.ref.delete().catch(() => {}));
+      });
+      if (delJobs.length) await Promise.all(delJobs);
+
+      const did = `sd${Date.now() % 10000000}`;
+      const duel = {
+        id: did, roomCode: rc, status: 'waiting',
+        p1: { key, name: payload.name, avatar: payload.avatar || 'penjelajah', equipped: payload.equipped || {} },
+        p2: null, p1Pos: 1, p2Pos: 1, turn: 'p1',
+        dice: 1, rollSeq: 0, lastMover: '', lastFrom: 1, lastLand: 1, lastTreasure: null,
+        log: `⏳ Menunggu lawan bergabung di meja Ular Tangga (${rc})…`,
+        pendingEvent: null, clashSeq: 0, lastClash: null,
+        questions: (payload.questions || []).slice(0, 40), qCursor: 0,
+        winner: '', updatedAt: nowSec()
+      };
+      await fbDb.collection('mq_snakes_duels').doc(did).set(duel);
+      return { ok: true, duel: snakesPublicView(duel, key) };
+    },
+
+    async snakesAccept(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/snakes/accept', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const did = String(payload.duelId || '').trim();
+      const key = String(payload.name || '').trim().toLowerCase();
+      const ref = fbDb.collection('mq_snakes_duels').doc(did);
+      let resView = null, errMsg = '';
+      await fbDb.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists || doc.data().status !== 'waiting') { errMsg = 'Meja sudah penuh atau dibatalkan.'; return; }
+        const d = doc.data();
+        if (d.p1.key === key) { errMsg = 'Tidak bisa melawan diri sendiri.'; return; }
+        d.p2 = { key, name: payload.name, avatar: payload.avatar || 'penjelajah', equipped: payload.equipped || {} };
+        d.status = 'active';
+        d.turn = 'p1';
+        d.log = `⚔️ Duel Ular Tangga dimulai! Giliran ${d.p1.name} melempar dadu 3D.`;
+        d.updatedAt = nowSec();
+        tx.set(ref, d);
+        resView = snakesPublicView(d, key);
+      });
+      if (errMsg) return { ok: false, error: errMsg };
+      return { ok: true, duel: resView };
+    },
+
+    async snakesRoll(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/snakes/roll', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const did = String(payload.duelId || '').trim();
+      const key = String(payload.name || '').trim().toLowerCase();
+      const ref = fbDb.collection('mq_snakes_duels').doc(did);
+      let resView = null, errMsg = '';
+      await fbDb.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists || doc.data().status !== 'active') { errMsg = 'Pertandingan tidak aktif.'; return; }
+        const d = doc.data();
+        const slot = d.p1?.key === key ? 'p1' : (d.p2?.key === key ? 'p2' : '');
+        if (!slot) { errMsg = 'Bukan peserta pertandingan ini.'; return; }
+        if (d.pendingEvent) { errMsg = 'Selesaikan tantangan yang sedang berjalan dulu.'; return; }
+        if (d.turn !== slot) { resView = snakesPublicView(d, key); return; }
+
+        const roll = Math.floor(Math.random() * 6) + 1;
+        const posField = slot === 'p1' ? 'p1Pos' : 'p2Pos';
+        const oppSlot = slot === 'p1' ? 'p2' : 'p1';
+        const oppPos = Number(slot === 'p1' ? d.p2Pos : d.p1Pos) || 1;
+        const startPos = Number(d[posField] || 1);
+        const land = Math.min(SNAKES_BOARD_CFG.size, startPos + roll);
+        const actorName = d[slot].name;
+        const oppName = d[oppSlot]?.name || 'Lawan';
+
+        d.dice = roll;
+        d.rollSeq = Number(d.rollSeq || 0) + 1;
+        d.lastMover = slot;
+        d.lastFrom = startPos;
+        d.lastLand = land;
+        d[posField] = land;
+        d.updatedAt = nowSec();
+
+        if (land >= SNAKES_BOARD_CFG.size) {
+          d.status = 'done';
+          d.winner = d[slot].key;
+          d.log = `🎉 ${actorName} melempar ${roll}, mencapai Petak 100 dan MENANG 1v1!`;
+        } else if (SNAKES_BOARD_CFG.ladders[land]) {
+          const to = SNAKES_BOARD_CFG.ladders[land];
+          d.pendingEvent = { type: 'ladder', slot, from: land, to, q: snakesNextQuestion(d) };
+          d.log = `🪜 ${actorName} melempar ${roll} ke kaki Tangga Petak ${land}! Menjawab soal untuk naik ke Petak ${to}…`;
+        } else if (SNAKES_BOARD_CFG.snakes[land]) {
+          const to = SNAKES_BOARD_CFG.snakes[land];
+          d.pendingEvent = { type: 'snake', slot, from: land, to, q: snakesNextQuestion(d) };
+          d.log = `🐍 ${actorName} terkena Ular di Petak ${land}! Menjawab untuk bertahan dari Petak ${to}…`;
+        } else if ((land === oppPos && land > 1) || SNAKES_BOARD_CFG.duels.has(land)) {
+          const isCol = (land === oppPos && land > 1);
+          d.pendingEvent = {
+            type: 'clash', tile: land, clashCollision: isCol, initiatorSlot: slot,
+            q: snakesNextQuestion(d), submissions: {}
+          };
+          d.log = isCol
+            ? `⚔️ TABRAKAN DI PETAK ${land}! ${actorName} vs ${oppName} berduel sekarang!`
+            : `⚔️ ${actorName} memicu Petak Duel ${land}! ${actorName} vs ${oppName} adu jurus bersamaan!`;
+        } else {
+          d.turn = oppSlot;
+          if (SNAKES_BOARD_CFG.treasures.has(land)) {
+            d.lastTreasure = { seq: d.rollSeq, slot };
+            d.log = `🪙 ${actorName} melempar ${roll} → Petak ${land} & dapat Peti Harta (+25 Koin)! Giliran ${oppName}.`;
+          } else {
+            d.log = `🎲 ${actorName} melempar dadu ${roll} → Petak ${land}. Giliran ${oppName}!`;
+          }
+        }
+        tx.set(ref, d);
+        resView = snakesPublicView(d, key);
+      });
+      if (errMsg) return { ok: false, error: errMsg };
+      return { ok: true, duel: resView };
+    },
+
+    async snakesAnswer(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/snakes/answer', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const did = String(payload.duelId || '').trim();
+      const key = String(payload.name || '').trim().toLowerCase();
+      const ansIdx = Number(payload.answerIdx ?? -1);
+      const moveId = String(payload.moveId || 'lurus');
+      const ref = fbDb.collection('mq_snakes_duels').doc(did);
+      let resView = null, errMsg = '';
+      await fbDb.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists || doc.data().status !== 'active') { errMsg = 'Pertandingan tidak aktif.'; return; }
+        const d = doc.data();
+        const pe = d.pendingEvent;
+        if (!pe) { resView = snakesPublicView(d, key); return; }
+        const slot = d.p1?.key === key ? 'p1' : (d.p2?.key === key ? 'p2' : '');
+        if (!slot) { errMsg = 'Bukan peserta pertandingan ini.'; return; }
+
+        const oppSlot = slot === 'p1' ? 'p2' : 'p1';
+        const actorName = d[slot].name;
+        const oppName = d[oppSlot]?.name || 'Lawan';
+        const q = pe.q || { correct: 0 };
+        const isOk = ansIdx === Number(q.correct);
+        d.updatedAt = nowSec();
+
+        if (pe.type === 'ladder' || pe.type === 'snake') {
+          if (pe.slot !== slot) { resView = snakesPublicView(d, key); return; }
+          const posField = slot === 'p1' ? 'p1Pos' : 'p2Pos';
+          if (pe.type === 'ladder') {
+            if (isOk) {
+              d[posField] = pe.to;
+              d.log = `✅ ${actorName} menjawab benar & memanjat tangga ke Petak ${pe.to}! Giliran ${oppName}.`;
+            } else {
+              d.log = `❌ ${actorName} salah menjawab di kaki Tangga Petak ${pe.from}. Giliran ${oppName}.`;
+            }
+          } else {
+            if (isOk) {
+              d.log = `✅ ${actorName} menangkis Ular & bertahan di Petak ${pe.from}! Giliran ${oppName}.`;
+            } else {
+              d[posField] = pe.to;
+              d.log = `❌ ${actorName} tergelincir ular ke Petak ${pe.to}! Giliran ${oppName}.`;
+            }
+          }
+          d.pendingEvent = null;
+          if (Number(d[posField]) >= SNAKES_BOARD_CFG.size) {
+            d.status = 'done';
+            d.winner = d[slot].key;
+            d.log = `🎉 ${actorName} mencapai Petak 100 dan MENANG 1v1!`;
+          } else {
+            d.turn = oppSlot;
+          }
+        } else if (pe.type === 'clash') {
+          pe.submissions = pe.submissions || {};
+          pe.submissions[slot] = { move: moveId, ok: isOk };
+          if (pe.submissions.p1 && pe.submissions.p2) {
+            const s1 = pe.submissions.p1, s2 = pe.submissions.p2;
+            const beats = { lurus: 'tackle', tackle: 'silang', silang: 'lurus' };
+            const p1Dmg = s1.ok ? (beats[s1.move] === s2.move ? 10 : (s1.move === s2.move ? 6 : 4)) : 0;
+            const p2Dmg = s2.ok ? (beats[s2.move] === s1.move ? 10 : (s2.move === s1.move ? 6 : 4)) : 0;
+            let winnerSlot = 'draw';
+            let note = `🤝 Duel Petak ${pe.tile} imbang (${d.p1.name} vs ${d.p2.name})! Posisi tetap.`;
+            if (p1Dmg > p2Dmg) {
+              winnerSlot = 'p1';
+              d.p1Pos = Math.min(99, Number(d.p1Pos || 1) + 3);
+              d.p2Pos = Math.max(1, Number(d.p2Pos || 1) - 3);
+              note = `⚔️ ${d.p1.name} MENANG Duel Petak ${pe.tile}! Maju +3 (${d.p1Pos}) & dorong ${d.p2.name} -3 (${d.p2Pos})!`;
+            } else if (p2Dmg > p1Dmg) {
+              winnerSlot = 'p2';
+              d.p2Pos = Math.min(99, Number(d.p2Pos || 1) + 3);
+              d.p1Pos = Math.max(1, Number(d.p1Pos || 1) - 3);
+              note = `⚔️ ${d.p2.name} MENANG Duel Petak ${pe.tile}! Maju +3 (${d.p2Pos}) & dorong ${d.p1.name} -3 (${d.p1Pos})!`;
+            }
+            d.clashSeq = Number(d.clashSeq || 0) + 1;
+            d.lastClash = {
+              seq: d.clashSeq, tile: pe.tile,
+              p1Move: s1.move, p2Move: s2.move, p1Ok: s1.ok, p2Ok: s2.ok,
+              p1Dmg, p2Dmg, winnerSlot, note
+            };
+            d.pendingEvent = null;
+            d.turn = pe.initiatorSlot === 'p1' ? 'p2' : 'p1';
+            d.log = note;
+          }
+        }
+        tx.set(ref, d);
+        resView = snakesPublicView(d, key);
+      });
+      if (errMsg) return { ok: false, error: errMsg };
+      return { ok: true, duel: resView };
+    },
+
+    async snakesCancel({ duelId }) {
+      if (!fbReady) {
+        return (await apiJson('/api/snakes/cancel', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ duelId })
+        })).data;
+      }
+      if (duelId) await fbDb.collection('mq_snakes_duels').doc(String(duelId)).delete().catch(() => {});
       return { ok: true };
     },
 

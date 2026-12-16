@@ -29,7 +29,13 @@ PLAYER_TIMEOUT_SEC = 25
 
 LOCK = threading.Lock()
 WORLD_ROOMS = {}  # room_code -> {"players": {}, "chat": [], "quiz": {...}}
+SNAKES_DUELS = {}  # duel_id -> online 1v1 Ular Tangga match state
 ONLINE_HEARTBEAT = {}  # username_key -> unix_timestamp
+SNAKES_SIZE = 100
+SNAKES_LADDERS = {4: 25, 13: 46, 28: 55, 42: 63, 50: 69, 62: 81, 74: 92}
+SNAKES_SNAKES = {27: 5, 40: 3, 54: 31, 66: 45, 76: 58, 89: 53, 97: 78}
+SNAKES_TREASURES = {9, 19, 36, 60, 84}
+SNAKES_DUELS_TILES = {15, 35, 57, 71, 86, 94}
 
 
 def get_db():
@@ -390,6 +396,33 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 })
             board.sort(key=lambda x: (-x["score"], -x["stars"], -x["totalCorrect"]))
             return self.send_json(200, {"ok": True, "leaderboard": board[:50]})
+
+        if parsed.path == "/api/snakes/state":
+            qs = parse_qs(parsed.query)
+            rc = clean_room_code((qs.get("room") or ["UMUM"])[0]) or "UMUM"
+            who = str((qs.get("name") or [""])[0]).strip().lower()
+            now = time.time()
+            with LOCK:
+                stale_ids = [did for did, d in SNAKES_DUELS.items() if now - float(d.get("updatedAt", 0)) > 1800]
+                for did in stale_ids:
+                    del SNAKES_DUELS[did]
+                open_list = []
+                my_duel = None
+                for d in SNAKES_DUELS.values():
+                    if d.get("roomCode") != rc:
+                        continue
+                    is_mine = who and (d["p1"]["key"] == who or (d["p2"] and d["p2"]["key"] == who))
+                    if is_mine and (my_duel is None or d["updatedAt"] > my_duel["updatedAt"]):
+                        my_duel = snakes_public_view(d, who)
+                    if d["status"] == "waiting":
+                        open_list.append({
+                            "id": d["id"],
+                            "roomCode": rc,
+                            "p1Name": d["p1"]["name"],
+                            "p1Key": d["p1"]["key"],
+                            "p1Equipped": d["p1"].get("equipped", {}),
+                        })
+            return self.send_json(200, {"ok": True, "roomCode": rc, "openDuels": open_list, "myDuel": my_duel})
 
         if parsed.path == "/api/duel/state":
             qs = parse_qs(parsed.query)
@@ -1061,6 +1094,224 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 del room["duels"][did]
             return self.send_json(200, {"ok": True})
 
+        if parsed.path == "/api/snakes/challenge":
+            rc = clean_room_code(data.get("roomCode", "UMUM")) or "UMUM"
+            name = str(data.get("name", "")).strip()
+            key = name.lower()
+            if not key:
+                return self.send_json(400, {"ok": False, "error": "Nama pemain kosong."})
+            questions = data.get("questions") if isinstance(data.get("questions"), list) else []
+            with LOCK:
+                old_ids = [did for did, d in SNAKES_DUELS.items() if d.get("roomCode") == rc and d.get("status") == "waiting" and d["p1"]["key"] == key]
+                for oid in old_ids:
+                    del SNAKES_DUELS[oid]
+                did = f"sd{int(time.time() * 1000) % 10000000}"
+                duel = {
+                    "id": did,
+                    "roomCode": rc,
+                    "status": "waiting",
+                    "p1": {"key": key, "name": name, "avatar": str(data.get("avatar", "penjelajah")), "equipped": data.get("equipped") or {}},
+                    "p2": None,
+                    "p1Pos": 1,
+                    "p2Pos": 1,
+                    "turn": "p1",
+                    "dice": 1,
+                    "rollSeq": 0,
+                    "lastMover": "",
+                    "lastFrom": 1,
+                    "lastLand": 1,
+                    "lastTreasure": None,
+                    "log": f"⏳ Menunggu lawan bergabung di meja Ular Tangga ({rc})…",
+                    "pendingEvent": None,
+                    "clashSeq": 0,
+                    "lastClash": None,
+                    "questions": questions[:40],
+                    "qCursor": 0,
+                    "winner": "",
+                    "updatedAt": time.time(),
+                }
+                SNAKES_DUELS[did] = duel
+                view = snakes_public_view(duel, key)
+            return self.send_json(200, {"ok": True, "duel": view})
+
+        if parsed.path == "/api/snakes/accept":
+            did = str(data.get("duelId", "")).strip()
+            name = str(data.get("name", "")).strip()
+            key = name.lower()
+            with LOCK:
+                d = SNAKES_DUELS.get(did)
+                if not d or d["status"] != "waiting":
+                    return self.send_json(404, {"ok": False, "error": "Meja sudah penuh atau dibatalkan."})
+                if d["p1"]["key"] == key:
+                    return self.send_json(400, {"ok": False, "error": "Tidak bisa melawan diri sendiri."})
+                d["p2"] = {"key": key, "name": name, "avatar": str(data.get("avatar", "penjelajah")), "equipped": data.get("equipped") or {}}
+                d["status"] = "active"
+                d["turn"] = "p1"
+                d["log"] = f"⚔️ Duel Ular Tangga dimulai! Giliran {d['p1']['name']} melempar dadu 3D."
+                d["updatedAt"] = time.time()
+                view = snakes_public_view(d, key)
+            return self.send_json(200, {"ok": True, "duel": view})
+
+        if parsed.path == "/api/snakes/roll":
+            did = str(data.get("duelId", "")).strip()
+            name = str(data.get("name", "")).strip()
+            key = name.lower()
+            with LOCK:
+                d = SNAKES_DUELS.get(did)
+                if not d or d["status"] != "active":
+                    return self.send_json(404, {"ok": False, "error": "Pertandingan tidak aktif."})
+                slot = "p1" if d["p1"]["key"] == key else ("p2" if d["p2"] and d["p2"]["key"] == key else "")
+                if not slot:
+                    return self.send_json(403, {"ok": False, "error": "Bukan peserta pertandingan ini."})
+                if d.get("pendingEvent"):
+                    return self.send_json(400, {"ok": False, "error": "Selesaikan tantangan yang sedang berjalan dulu."})
+                if d["turn"] != slot:
+                    return self.send_json(200, {"ok": True, "duel": snakes_public_view(d, key)})
+
+                roll = random.randint(1, 6)
+                pos_field = "p1Pos" if slot == "p1" else "p2Pos"
+                opp_slot = "p2" if slot == "p1" else "p1"
+                opp_pos = int(d["p2Pos"] if slot == "p1" else d["p1Pos"])
+                start_pos = int(d[pos_field])
+                land = min(SNAKES_SIZE, start_pos + roll)
+                actor_name = d[slot]["name"]
+                opp_name = (d[opp_slot] or {}).get("name", "Lawan")
+
+                d["dice"] = roll
+                d["rollSeq"] = int(d.get("rollSeq", 0)) + 1
+                d["lastMover"] = slot
+                d["lastFrom"] = start_pos
+                d["lastLand"] = land
+                d[pos_field] = land
+                d["updatedAt"] = time.time()
+
+                def next_q():
+                    qs = d.get("questions") or []
+                    if not qs:
+                        return None
+                    idx = int(d.get("qCursor", 0)) % len(qs)
+                    d["qCursor"] = idx + 1
+                    return qs[idx]
+
+                if land >= SNAKES_SIZE:
+                    d["status"] = "done"
+                    d["winner"] = d[slot]["key"]
+                    d["log"] = f"🎉 {actor_name} melempar {roll}, mencapai Petak 100 dan MENANG 1v1!"
+                elif land in SNAKES_LADDERS:
+                    to = SNAKES_LADDERS[land]
+                    d["pendingEvent"] = {"type": "ladder", "slot": slot, "from": land, "to": to, "q": next_q()}
+                    d["log"] = f"🪜 {actor_name} melempar {roll} ke kaki Tangga Petak {land}! Menjawab soal untuk naik ke Petak {to}…"
+                elif land in SNAKES_SNAKES:
+                    to = SNAKES_SNAKES[land]
+                    d["pendingEvent"] = {"type": "snake", "slot": slot, "from": land, "to": to, "q": next_q()}
+                    d["log"] = f"🐍 {actor_name} terkena Ular di Petak {land}! Menjawab untuk bertahan dari Petak {to}…"
+                elif (land == opp_pos and land > 1) or (land in SNAKES_DUELS_TILES):
+                    is_col = (land == opp_pos and land > 1)
+                    d["pendingEvent"] = {
+                        "type": "clash", "tile": land, "clashCollision": is_col,
+                        "initiatorSlot": slot, "q": next_q(), "submissions": {}
+                    }
+                    d["log"] = (
+                        f"⚔️ TABRAKAN DI PETAK {land}! {actor_name} vs {opp_name} berduel sekarang!"
+                        if is_col else
+                        f"⚔️ {actor_name} memicu Petak Duel {land}! {actor_name} vs {opp_name} adu jurus bersamaan!"
+                    )
+                else:
+                    d["turn"] = opp_slot
+                    if land in SNAKES_TREASURES:
+                        d["lastTreasure"] = {"seq": d["rollSeq"], "slot": slot}
+                        d["log"] = f"🪙 {actor_name} melempar {roll} → Petak {land} & dapat Peti Harta (+25 Koin)! Giliran {opp_name}."
+                    else:
+                        d["log"] = f"🎲 {actor_name} melempar dadu {roll} → Petak {land}. Giliran {opp_name}!"
+                view = snakes_public_view(d, key)
+            return self.send_json(200, {"ok": True, "duel": view})
+
+        if parsed.path == "/api/snakes/answer":
+            did = str(data.get("duelId", "")).strip()
+            name = str(data.get("name", "")).strip()
+            key = name.lower()
+            ans_idx = int(data.get("answerIdx", -1))
+            move_id = str(data.get("moveId", "lurus"))
+            with LOCK:
+                d = SNAKES_DUELS.get(did)
+                if not d or d["status"] != "active":
+                    return self.send_json(404, {"ok": False, "error": "Pertandingan tidak aktif."})
+                pe = d.get("pendingEvent")
+                if not pe:
+                    return self.send_json(200, {"ok": True, "duel": snakes_public_view(d, key)})
+                slot = "p1" if d["p1"]["key"] == key else ("p2" if d["p2"] and d["p2"]["key"] == key else "")
+                if not slot:
+                    return self.send_json(403, {"ok": False, "error": "Bukan peserta pertandingan ini."})
+
+                opp_slot = "p2" if slot == "p1" else "p1"
+                actor_name = d[slot]["name"]
+                opp_name = (d[opp_slot] or {}).get("name", "Lawan")
+                q = pe.get("q") or {}
+                is_ok = (ans_idx == int(q.get("correct", -1)))
+                d["updatedAt"] = time.time()
+
+                if pe["type"] in ("ladder", "snake"):
+                    if pe["slot"] != slot:
+                        return self.send_json(200, {"ok": True, "duel": snakes_public_view(d, key)})
+                    pos_field = "p1Pos" if slot == "p1" else "p2Pos"
+                    if pe["type"] == "ladder":
+                        if is_ok:
+                            d[pos_field] = pe["to"]
+                            d["log"] = f"✅ {actor_name} menjawab benar & memanjat tangga ke Petak {pe['to']}! Giliran {opp_name}."
+                        else:
+                            d["log"] = f"❌ {actor_name} salah menjawab di kaki Tangga Petak {pe['from']}. Giliran {opp_name}."
+                    else:
+                        if is_ok:
+                            d["log"] = f"✅ {actor_name} menangkis Ular & bertahan di Petak {pe['from']}! Giliran {opp_name}."
+                        else:
+                            d[pos_field] = pe["to"]
+                            d["log"] = f"❌ {actor_name} tergelincir ular ke Petak {pe['to']}! Giliran {opp_name}."
+                    d["pendingEvent"] = None
+                    if int(d[pos_field]) >= SNAKES_SIZE:
+                        d["status"] = "done"
+                        d["winner"] = d[slot]["key"]
+                        d["log"] = f"🎉 {actor_name} mencapai Petak 100 dan MENANG 1v1!"
+                    else:
+                        d["turn"] = opp_slot
+                elif pe["type"] == "clash":
+                    subs = pe.setdefault("submissions", {})
+                    subs[slot] = {"move": move_id, "ok": is_ok}
+                    if "p1" in subs and "p2" in subs:
+                        s1, s2 = subs["p1"], subs["p2"]
+                        beats = {"lurus": "tackle", "tackle": "silang", "silang": "lurus"}
+                        m1, m2 = s1["move"], s2["move"]
+                        p1_dmg = (10 if beats.get(m1) == m2 else (6 if m1 == m2 else 4)) if s1["ok"] else 0
+                        p2_dmg = (10 if beats.get(m2) == m1 else (6 if m2 == m1 else 4)) if s2["ok"] else 0
+                        winner_slot = "draw"
+                        note = f"🤝 Duel Petak {pe['tile']} imbang ({d['p1']['name']} vs {d['p2']['name']})! Posisi tetap."
+                        if p1_dmg > p2_dmg:
+                            winner_slot = "p1"
+                            d["p1Pos"] = min(99, int(d["p1Pos"]) + 3)
+                            d["p2Pos"] = max(1, int(d["p2Pos"]) - 3)
+                            note = f"⚔️ {d['p1']['name']} MENANG Duel Petak {pe['tile']}! Maju +3 ({d['p1Pos']}) & dorong {d['p2']['name']} -3 ({d['p2Pos']})!"
+                        elif p2_dmg > p1_dmg:
+                            winner_slot = "p2"
+                            d["p2Pos"] = min(99, int(d["p2Pos"]) + 3)
+                            d["p1Pos"] = max(1, int(d["p1Pos"]) - 3)
+                            note = f"⚔️ {d['p2']['name']} MENANG Duel Petak {pe['tile']}! Maju +3 ({d['p2Pos']}) & dorong {d['p1']['name']} -3 ({d['p1Pos']})!"
+                        d["clashSeq"] = int(d.get("clashSeq", 0)) + 1
+                        d["lastClash"] = {
+                            "seq": d["clashSeq"], "tile": pe["tile"],
+                            "p1Move": m1, "p2Move": m2, "p1Ok": s1["ok"], "p2Ok": s2["ok"],
+                            "p1Dmg": p1_dmg, "p2Dmg": p2_dmg, "winnerSlot": winner_slot, "note": note
+                        }
+                        d["pendingEvent"] = None
+                        d["turn"] = "p2" if pe.get("initiatorSlot") == "p1" else "p1"
+                        d["log"] = note
+                view = snakes_public_view(d, key)
+            return self.send_json(200, {"ok": True, "duel": view})
+
+        if parsed.path == "/api/snakes/cancel":
+            did = str(data.get("duelId", "")).strip()
+            with LOCK:
+                SNAKES_DUELS.pop(did, None)
+            return self.send_json(200, {"ok": True})
+
         if parsed.path == "/api/custom_quizzes/create":
             title = str(data.get("title", "")).strip()[:80]
             topic = str(data.get("topic", "all")).strip()
@@ -1401,6 +1652,44 @@ def duel_public_view(duel: dict, viewer_key: str) -> dict:
         "mySubmitted": bool(my_slot and my_slot in duel.get("submissions", {})),
         "lastClash": duel["lastClash"],
         "winner": duel["winner"],
+        "updatedAt": duel["updatedAt"],
+    }
+
+
+def snakes_public_view(duel: dict, viewer_key: str) -> dict:
+    my_slot = "p1" if duel["p1"]["key"] == viewer_key else ("p2" if duel["p2"] and duel["p2"]["key"] == viewer_key else "")
+    pe = duel.get("pendingEvent")
+    clash_sub = bool(pe and pe.get("type") == "clash" and my_slot and my_slot in pe.get("submissions", {}))
+    return {
+        "id": duel["id"],
+        "roomCode": duel["roomCode"],
+        "status": duel["status"],
+        "p1": duel["p1"],
+        "p2": duel["p2"],
+        "p1Pos": int(duel.get("p1Pos", 1)),
+        "p2Pos": int(duel.get("p2Pos", 1)),
+        "turn": duel.get("turn", "p1"),
+        "dice": int(duel.get("dice", 1)),
+        "rollSeq": int(duel.get("rollSeq", 0)),
+        "lastMover": duel.get("lastMover", ""),
+        "lastFrom": int(duel.get("lastFrom", 1)),
+        "lastLand": int(duel.get("lastLand", 1)),
+        "lastTreasure": duel.get("lastTreasure"),
+        "log": duel.get("log", ""),
+        "pendingEvent": {
+            "type": pe.get("type"),
+            "slot": pe.get("slot", ""),
+            "initiatorSlot": pe.get("initiatorSlot", ""),
+            "from": pe.get("from") or pe.get("tile") or 1,
+            "to": pe.get("to") or 1,
+            "tile": pe.get("tile") or pe.get("from") or 1,
+            "clashCollision": bool(pe.get("clashCollision")),
+            "q": pe.get("q"),
+            "mySubmitted": clash_sub,
+        } if pe else None,
+        "clashSeq": int(duel.get("clashSeq", 0)),
+        "lastClash": duel.get("lastClash"),
+        "winner": duel.get("winner", ""),
         "updatedAt": duel["updatedAt"],
     }
 

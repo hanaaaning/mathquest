@@ -11,10 +11,16 @@
   --f-body: 'Fredoka', system-ui, -apple-system, sans-serif;
 }
 
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+*::-webkit-scrollbar { width: 0; height: 0; display: none; }
 [hidden] { display: none !important; }
-html { scroll-behavior: smooth; scrollbar-width: none; -ms-overflow-style: none; overflow-x: hidden; }
-html::-webkit-scrollbar, body::-webkit-scrollbar { width: 0; height: 0; display: none; }
+html { scroll-behavior: smooth; overflow-x: hidden; }
 body {
   min-height: 100vh;
   background: #0b354d;
@@ -259,15 +265,25 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
 .gbtn-full { width: 100%; }
 
 .gbtn-round {
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   min-height: 0;
-  padding: 0 0 3px;
+  flex: none;
+  padding: 0;
   border: 0;
   border-image: none;
   background: url('assets/btn-round.png') center/100% 100% no-repeat;
-  font-size: 1.2rem;
+  display: inline-grid;
+  place-items: center;
+  font-family: var(--f-display);
+  font-size: 1.18rem;
+  line-height: 1;
   --edge: #7c4405;
+}
+.gbtn-round.gbtn-red {
+  background: url('assets/btn-round.png') center/100% 100% no-repeat;
+  filter: hue-rotate(-34deg) saturate(1.85) brightness(0.95) drop-shadow(0 3px 5px rgba(0, 0, 0, 0.35));
+  --edge: #6b0f16;
 }
 
 .hud-plate {
@@ -1115,23 +1131,26 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
 .teacher-table th { color: #543211; font-weight: 700; background: rgba(255, 250, 235, 0.7); }
 
 .badge-pill {
+  border-style: solid;
+  border-width: 0 14px;
+  border-image: url('assets/btn-wood.png') 0 145 fill / 0 14px / 0 stretch;
+  background: none;
+  padding: 5px 4px 7px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: 10px;
-  background: linear-gradient(180deg, #fffdf5 0%, #f5e2ba 100%);
-  border: 2px solid #b87c32;
-  box-shadow: 0 2px 0 #7d4d20, inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  color: #543211;
-  font-weight: 800;
-  font-size: 0.88rem;
+  color: #fff6dc;
+  font-weight: 700;
+  font-size: 0.85rem;
+  line-height: 1.2;
+  text-shadow: 0 1.5px 0 #3d2109;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.25));
 }
 .badge-pill.warn {
-  background: linear-gradient(180deg, #fee2e2 0%, #fecaca 100%);
-  border-color: #dc2626;
-  box-shadow: 0 2px 0 #991b1b, inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  color: #7f1d1d;
+  border-image: url('assets/btn-red.png') 0 145 fill / 0 14px / 0 stretch;
+  background: none;
+  color: #ffffff;
+  text-shadow: 0 1.5px 0 #731117;
 }
 .ow-header-top {
   display: flex;
@@ -1148,18 +1167,20 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   margin-top: 10px;
 }
 .ow-room-badge {
+  border-style: solid;
+  border-width: 0 16px;
+  border-image: url('assets/btn-blue.png') 0 124 fill / 0 16px / 0 stretch;
+  background: none;
+  padding: 6px 4px 8px;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 14px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, #7c4d21 0%, #4e2b0d 100%);
-  border: 2.5px solid #e2b154;
-  box-shadow: 0 3px 0 #311906, inset 0 1px 0 rgba(255, 240, 190, 0.35);
-  color: #ffe373;
+  color: #ffe8a3;
   font-weight: 800;
   font-size: 0.9rem;
-  letter-spacing: 0.25px;
+  line-height: 1.2;
+  text-shadow: 0 1.5px 0 #113a72;
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.28));
 }
 .intro-buf-pill {
   text-align: center;
@@ -1365,13 +1386,15 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 12px;
-  border-radius: 10px;
-  background: #fef2f2;
-  border: 2px solid #fca5a5;
-  color: #7f1d1d;
+  padding: 5px 4px 7px;
+  border-style: solid;
+  border-width: 0 14px;
+  border-image: url('assets/btn-blue.png') 0 145 fill / 0 14px / 0 stretch;
+  background: transparent;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
   font-weight: 800;
-  font-size: 0.88rem;
+  font-size: 0.85rem;
 }
 
 /* ── Scratchpad (Kertas Hitung) ──────────────────────────────────── */
@@ -1435,19 +1458,21 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 11px;
-  border-radius: 10px;
-  border: 2px solid #d4b483;
-  background: #fffdf7;
-  color: #543211;
+  padding: 6px 4px 8px;
+  border-style: solid;
+  border-width: 0 14px;
+  border-image: url('assets/btn-wood.png') 0 145 fill / 0 14px / 0 stretch;
+  background: transparent;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
   font-weight: 700;
   font-size: 0.84rem;
   cursor: pointer;
 }
 .class-tab-pill.active {
-  background: #0f3f59;
-  border-color: #fde047;
-  color: #fff;
+  border-image: url('assets/btn-gold.png') 0 145 fill / 0 14px / 0 stretch;
+  color: #3f2205;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
 /* ── Print Sheet (Sertifikat & Rapor PDF) ────────────────────────── */
@@ -1557,7 +1582,7 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   .stat-pills-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .stat-pill { padding: 7px 6px; }
   .meta-action-row { gap: 6px 8px; margin-top: 8px; }
-  .class-code-pill { padding: 4px 10px; font-size: 0.82rem; }
+  .class-code-pill { padding: 4px 2px 6px; font-size: 0.8rem; border-width: 0 12px; border-image-width: 0 12px; }
   .cert-stamps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 440px) {
