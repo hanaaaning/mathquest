@@ -397,19 +397,42 @@ function renderEscapeRoom() {
 
 // ── 6. SIMULASI PASAR & PEDAGANG PULAU (Applied Math Merchant) ────
 let marketTimer = null;
+let marketAnim = {
+  rafId: null,
+  enterStartMs: 0,
+  txStartMs: 0,
+  txOk: false,
+  goodIcon: '🧀',
+  goodName: 'Keju Kristal',
+  spriteCache: {}
+};
+
+function getMarketSprite(src) {
+  if (!src) return null;
+  if (!marketAnim.spriteCache[src]) {
+    const im = new Image();
+    im.src = src;
+    marketAnim.spriteCache[src] = im;
+  }
+  return marketAnim.spriteCache[src];
+}
+getMarketSprite('assets/bg-market-stall.jpg');
+getMarketSprite('assets/fighter-hero.png');
+
 function stopMarketTimers() {
   if (marketTimer) { clearInterval(marketTimer); marketTimer = null; }
+  if (marketAnim.rafId) { cancelAnimationFrame(marketAnim.rafId); marketAnim.rafId = null; }
   if (typeof marketState !== 'undefined' && marketState.active && marketState.finished) {
     marketState.active = false;
   }
 }
 
 const MARKET_CUSTOMERS = [
-  { name: 'Kapten Bima', img: 'assets/explorer-hero.jpg' },
-  { name: 'Kepiting Kristal', img: 'assets/guardian-pecahan.jpg' },
-  { name: 'Sphinx Pembeli', img: 'assets/guardian-himpunan.jpg' },
-  { name: 'Penjaga Lembah', img: 'assets/guardian-bulat.jpg' },
-  { name: 'Kurir Automaton', img: 'assets/guardian-aljabar.jpg' }
+  { name: 'Kapten Bima', img: 'assets/explorer-hero.jpg', sprite: 'assets/fighter-hero.png' },
+  { name: 'Kepiting Kristal', img: 'assets/guardian-pecahan.jpg', sprite: 'assets/fighter-bulat.png' },
+  { name: 'Sphinx Pembeli', img: 'assets/guardian-himpunan.jpg', sprite: 'assets/fighter-himpunan.png' },
+  { name: 'Penjaga Lembah', img: 'assets/guardian-bulat.jpg', sprite: 'assets/fighter-bulat.png' },
+  { name: 'Kurir Automaton', img: 'assets/guardian-aljabar.jpg', sprite: 'assets/fighter-aljabar.png' }
 ];
 const MARKET_GOODS = [
   { name: 'Keju Kristal', icon: '🧀' },
@@ -454,7 +477,7 @@ function generateMarketCustomer(idx) {
     ];
     const [num, den, unitPrice, ans] = pick(combos);
     return {
-      type, npc,
+      type, npc, goodIcon: g1.icon, goodName: g1.name,
       title: '⚖️ Timbangan Takaran Pecahan',
       dialogue: `"Permisi pedagang! Saya ingin membeli ${num}/${den} kg ${g1.name}. Kalau 1 kg harganya ${unitPrice} 🪙, berapa total yang harus saya bayar?"`,
       receipt: [
@@ -475,7 +498,7 @@ function generateMarketCustomer(idx) {
     ];
     const [basePrice, pct, ans] = pick(promos);
     return {
-      type, npc,
+      type, npc, goodIcon: g1.icon, goodName: g1.name,
       title: '🏷️ Promo Diskon Pelabuhan',
       dialogue: `"Wah ${g1.name} sedang diskon ${pct}% ya! Harga normalnya ${basePrice} 🪙. Jadi saya cukup bayar berapa nih?"`,
       receipt: [
@@ -497,7 +520,7 @@ function generateMarketCustomer(idx) {
   const paid = total < 20 ? 20 : (total < 50 ? 50 : 100);
   const ans = paid - total;
   return {
-    type, npc,
+    type, npc, goodIcon: g1.icon, goodName: g1.name,
     title: '🪙 Mesin Kasir Kembalian',
     dialogue: `"Saya ambil ${qty} ${g1.name} dan 1 ${g2.name}. Ini uang saya 🪙 ${paid}, tolong siapkan kembaliannya pas ya!"`,
     receipt: [
@@ -513,6 +536,11 @@ function generateMarketCustomer(idx) {
 
 function startMarketShift(relaxed = false) {
   stopMarketTimers();
+  const firstCust = generateMarketCustomer(0);
+  marketAnim.enterStartMs = performance.now();
+  marketAnim.txStartMs = 0;
+  marketAnim.goodIcon = firstCust.goodIcon || '🧀';
+  marketAnim.goodName = firstCust.goodName || 'Dagangan';
   marketState = {
     active: true,
     relaxedMode: relaxed,
@@ -521,7 +549,7 @@ function startMarketShift(relaxed = false) {
     reputation: 5,
     profit: 0,
     servedOk: 0,
-    current: generateMarketCustomer(0),
+    current: firstCust,
     inputVal: '',
     trayCoins: [],
     timeLeftMs: 45000,
@@ -599,6 +627,8 @@ function handleMarketSubmit(timedOut = false) {
 
   const ok = !timedOut && given === cur.answer;
   state.totalAnswered++;
+  marketAnim.txStartMs = performance.now();
+  marketAnim.txOk = ok;
   if (ok) {
     state.totalCorrect++;
     ms.servedOk++;
@@ -638,10 +668,171 @@ function nextMarketCustomer() {
     return;
   }
   ms.current = generateMarketCustomer(ms.customerIdx);
+  marketAnim.enterStartMs = performance.now();
+  marketAnim.txStartMs = 0;
+  marketAnim.goodIcon = ms.current.goodIcon || '🧀';
+  marketAnim.goodName = ms.current.goodName || 'Dagangan';
   ms.timeLeftMs = ms.maxTimeMs;
   audio.play('click');
   renderMarketSim();
   startMarketClock();
+}
+
+function drawMarketCharacter(ctx, img, x, floorY, height, facing, opts = {}) {
+  const { bob = 0, rot = 0, scale = 1 } = opts;
+  ctx.save();
+  ctx.translate(x, floorY + bob);
+  ctx.fillStyle = 'rgba(12, 18, 28, 0.45)';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 40 * scale, 9, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.rotate(rot);
+  ctx.scale(facing * scale, scale);
+  if (img && img.complete && img.naturalWidth > 0) {
+    const w = (img.naturalWidth / img.naturalHeight) * height;
+    ctx.drawImage(img, -w / 2, -height, w, height);
+  }
+  ctx.restore();
+}
+
+function drawMarketSpeechBubble(ctx, cx, topY, txt, isOk, isErr) {
+  ctx.save();
+  ctx.font = '700 13px Fredoka, sans-serif';
+  const w = Math.max(115, ctx.measureText(txt).width + 22);
+  const h = 28;
+  const x = cx - w / 2;
+  const y = topY;
+  ctx.fillStyle = isOk ? '#dcfce7' : (isErr ? '#fee2e2' : '#fffdf7');
+  ctx.strokeStyle = isOk ? '#16a34a' : (isErr ? '#dc2626' : '#b58342');
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 10);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = isOk ? '#14532d' : (isErr ? '#991b1b' : '#543211');
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(txt, cx, y + h / 2 + 1);
+  ctx.restore();
+}
+
+function drawMarketStage(canvas, nowMs) {
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+  const ms = marketState;
+  const cur = ms.current;
+  if (!cur) return;
+
+  const tSec = nowMs / 1000;
+  const enterT = Math.min(1, Math.max(0, (nowMs - (marketAnim.enterStartMs || nowMs)) / 580));
+  const easeOut = 1 - Math.pow(1 - enterT, 3);
+  const txAge = marketAnim.txStartMs ? (nowMs - marketAnim.txStartMs) / 1000 : 99;
+
+  // Shake lightly on wrong answer
+  let sx = 0, sy = 0;
+  if (txAge < 0.45 && !marketAnim.txOk) {
+    sx = Math.sin(txAge * 45) * 4;
+  }
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // 1. AI Painted Market Stall Backdrop
+  const bg = getMarketSprite('assets/bg-market-stall.jpg');
+  if (bg && bg.complete && bg.naturalWidth > 0) {
+    ctx.drawImage(bg, -6, -4, W + 12, H + 8);
+  } else {
+    ctx.fillStyle = '#14364a';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // Subtle floor contrast vignette so characters pop
+  const vig = ctx.createLinearGradient(0, 0, 0, H);
+  vig.addColorStop(0, 'rgba(10, 22, 34, 0.14)');
+  vig.addColorStop(0.7, 'rgba(10, 22, 34, 0)');
+  vig.addColorStop(1, 'rgba(18, 10, 4, 0.45)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, H);
+
+  // 2. Kasir / Pedagang (Left side behind counter)
+  const heroSprite = getMarketSprite('assets/fighter-hero.png');
+  const heroHappyJump = (txAge < 0.9 && marketAnim.txOk) ? -Math.abs(Math.sin(txAge * 7)) * 16 : 0;
+  const heroBob = Math.sin(tSec * 2.5) * 2.5 + heroHappyJump;
+  drawMarketCharacter(ctx, heroSprite, 205, 208, 166, 1, { bob: heroBob, rot: Math.sin(tSec * 2) * 0.02 });
+
+  // 3. Pelanggan (Right side walking in smoothly toward counter)
+  const custSprite = getMarketSprite(cur.npc.sprite || 'assets/fighter-bulat.png');
+  const walkStep = enterT < 1 ? -Math.abs(Math.sin(enterT * Math.PI * 3)) * 10 : Math.sin(tSec * 2.8 + 1) * 2.5;
+  const custX = 760 - (760 - 595) * easeOut;
+  const custHappy = (txAge < 0.9 && marketAnim.txOk) ? -Math.abs(Math.sin(txAge * 6 + 0.5)) * 12 : 0;
+  drawMarketCharacter(ctx, custSprite, custX, 208, 162, -1, { bob: walkStep + custHappy, rot: -Math.sin(tSec * 2.1) * 0.02 });
+
+  // 4. Dagangan di atas meja kasir (Center counter x=410, y=166)
+  const itemFloat = Math.sin(tSec * 3.2) * 3;
+  ctx.save();
+  ctx.fillStyle = 'rgba(255, 250, 235, 0.92)';
+  ctx.strokeStyle = '#d99b38';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(410, 166 + itemFloat, 28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.font = '30px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(cur.goodIcon || '🧀', 410, 167 + itemFloat);
+  ctx.restore();
+
+  // Speech Bubbles over Pedagang & Pelanggan
+  const heroTxt = ms.feedback
+    ? (ms.feedback.ok ? '💰 Terima kasih!' : '🔄 Coba hitung lagi')
+    : '⚖️ Hitung di kasir!';
+  const custTxt = ms.feedback
+    ? (ms.feedback.ok ? '🎉 Pas sekali!' : '🤔 Kurang pas nih…')
+    : (cur.type === 'kembalian' ? '🪙 Kembalian pas ya!' : `🛒 Beli ${cur.goodName}!`);
+  drawMarketSpeechBubble(ctx, 205, 14, heroTxt, ms.feedback?.ok === true, false);
+  drawMarketSpeechBubble(ctx, custX, 14, custTxt, ms.feedback?.ok === true, ms.feedback?.ok === false);
+
+  // 5. Animated flying coins from Customer -> Merchant on successful checkout!
+  if (marketAnim.txStartMs && marketAnim.txOk && txAge < 1.35) {
+    for (let i = 0; i < 6; i++) {
+      const p = Math.min(1, Math.max(0, (txAge - i * 0.09) / 0.65));
+      if (p <= 0 || p >= 1) continue;
+      const cx = custX + (205 - custX) * p;
+      const cy = 152 - Math.sin(p * Math.PI) * 76;
+      ctx.save();
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('🪙', cx, cy);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+function syncMarketStageCanvas() {
+  const cv = document.getElementById('marketCanvas');
+  if (!cv) return;
+  if (marketAnim.rafId) cancelAnimationFrame(marketAnim.rafId);
+  const loop = now => {
+    const c = document.getElementById('marketCanvas');
+    if (!c || currentPage !== 'market' || !marketState.active || marketState.finished) {
+      marketAnim.rafId = null;
+      return;
+    }
+    drawMarketStage(c, now);
+    marketAnim.rafId = requestAnimationFrame(loop);
+  };
+  marketAnim.rafId = requestAnimationFrame(loop);
 }
 
 function renderMarketSim() {
@@ -747,7 +938,7 @@ function renderMarketSim() {
       <div class="encounter-wrap">
         <div class="sea-card vs-deck">
           <div class="duel-side">
-            <img class="portrait-medallion" src="assets/explorer-hero.jpg" alt="Kasir">
+            <img class="portrait-medallion" src="${portraitSrcOf(state.photoUrl)}" alt="Kasir">
             <div>
               <b>Kios ${esc(state.name)}</b>
               <div style="font-size:0.86rem;color:#fde047">${'⭐'.repeat(ms.reputation)} · Laba 🪙 ${ms.profit}</div>
@@ -765,9 +956,13 @@ function renderMarketSim() {
             <img class="portrait-medallion" src="${cur.npc.img}" alt="${esc(cur.npc.name)}">
             <div>
               <b>${esc(cur.npc.name)}</b>
-              <div style="font-size:0.82rem;color:#d2edf5">Menunggu Layanan</div>
+              <div style="font-size:0.82rem;color:#d2edf5">Sedang Bertransaksi</div>
             </div>
           </div>
+        </div>
+
+        <div class="market-stage">
+          <canvas id="marketCanvas" width="820" height="225"></canvas>
         </div>
 
         <div class="duel-lobby-grid">
@@ -803,6 +998,7 @@ function renderMarketSim() {
         </div>
       </div>
     </div>`;
+  syncMarketStageCanvas();
 }
 
 // ── 7. PEMBUAT TANTANGAN & BANK SOAL KUSTOM (Guru & Siswa) ────────

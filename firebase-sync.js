@@ -448,6 +448,7 @@
           usernameKey: d.usernameKey || doc.id,
           name: d.displayName || doc.id,
           avatar: d.avatar || 'penjelajah',
+          photoUrl: String(p.photoUrl || ''),
           classCode: dCc,
           stars, totalCorrect: cor, accuracy: calcAcc(p), bestStreak: streak,
           coins: Number(p.coins || 0),
@@ -1420,6 +1421,104 @@
         }
       }
       return { ok: true, deleted };
+    },
+
+    async globalChatList() {
+      if (!fbReady) return (await apiJson('/api/global_chat')).data;
+      const [cSnap, uSnap] = await Promise.all([
+        fbDb.collection('mq_global_chat').orderBy('createdAt', 'desc').limit(60).get(),
+        fbDb.collection('mq_users').get()
+      ]);
+      const scored = [];
+      const photoMap = {};
+      uSnap.forEach(doc => {
+        const d = doc.data() || {};
+        const key = String(d.usernameKey || doc.id).toLowerCase();
+        const p = d.progress || {};
+        if (p.photoUrl) photoMap[key] = String(p.photoUrl);
+        if (d.role === 'student') {
+          const stars = calcStars(p);
+          const cor = Number(p.totalCorrect || 0);
+          const streak = Number(p.bestStreak || 0);
+          scored.push({ key, score: stars * 100 + cor * 15 + streak * 10, stars, cor });
+        }
+      });
+      scored.sort((a, b) => (b.score - a.score) || (b.stars - a.stars) || (b.cor - a.cor));
+      const rankMap = {};
+      scored.forEach((s, i) => { rankMap[s.key] = i + 1; });
+
+      const msgs = [];
+      cSnap.forEach(doc => {
+        const d = doc.data() || {};
+        const uk = String(d.key || '').toLowerCase();
+        const isTeacher = d.role === 'teacher';
+        msgs.push({
+          id: d.id || doc.id,
+          key: uk,
+          name: d.name || 'Penjelajah',
+          role: isTeacher ? 'teacher' : 'student',
+          avatar: d.avatar || 'penjelajah',
+          photoUrl: photoMap[uk] || d.photoUrl || '',
+          classCode: d.classCode || '',
+          rank: isTeacher ? 0 : (rankMap[uk] || Number(d.rank || 0)),
+          text: d.text || '',
+          time: d.time || '',
+          createdAt: Number(d.createdAt || 0)
+        });
+      });
+      msgs.sort((a, b) => a.createdAt - b.createdAt);
+      return { ok: true, messages: msgs };
+    },
+
+    async globalChatSend(payload) {
+      if (!fbReady) {
+        return (await apiJson('/api/global_chat/send', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        })).data;
+      }
+      const name = String(payload.name || '').trim().slice(0, 30);
+      const text = String(payload.text || '').trim().slice(0, 180);
+      if (!name || !text) return { ok: false, error: 'Pesan tidak boleh kosong.' };
+      const key = name.toLowerCase();
+      const mid = `gc${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+      const docData = {
+        id: mid,
+        key,
+        name,
+        role: payload.role === 'teacher' ? 'teacher' : 'student',
+        avatar: String(payload.avatar || 'penjelajah'),
+        photoUrl: String(payload.photoUrl || '').slice(0, 40000),
+        classCode: cleanCode(payload.classCode || ''),
+        rank: Number(payload.rank || 0),
+        text,
+        time: new Date().toTimeString().slice(0, 5),
+        createdAt: Date.now()
+      };
+      await fbDb.collection('mq_global_chat').doc(mid).set(docData);
+      // Silent trim oldest messages beyond 90
+      fbDb.collection('mq_global_chat').orderBy('createdAt', 'desc').get().then(s => {
+        if (s.size > 90) s.docs.slice(90).forEach(d => d.ref.delete().catch(() => {}));
+      }).catch(() => {});
+      return this.globalChatList();
+    },
+
+    async globalChatDelete({ msgId, requesterName, requesterRole }) {
+      if (!fbReady) {
+        return (await apiJson('/api/global_chat/delete', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ msgId, requesterName, requesterRole })
+        })).data;
+      }
+      const rKey = String(requesterName || '').trim().toLowerCase();
+      if (!msgId || !rKey || requesterRole !== 'teacher') {
+        return { ok: false, error: 'Hanya Guru yang dapat menghapus chat.' };
+      }
+      const uDoc = await fbDb.collection('mq_users').doc(rKey).get();
+      if (!uDoc.exists || uDoc.data().role !== 'teacher') {
+        return { ok: false, error: 'Akses ditolak. Khusus akun Guru.' };
+      }
+      await fbDb.collection('mq_global_chat').doc(String(msgId)).delete();
+      return this.globalChatList();
     }
   };
 })();

@@ -12,9 +12,12 @@ class AudioManager {
     this.sfxGain = null;
     this.noiseBuf = null;
     this.bgmTimer = null;
+    this.bgmIntervalMs = 230;
     this.bgmStep = 0;
     this.theme = 'adventure';
-    this.muted = localStorage.getItem('mq_muted') === 'true';
+    // Selalu aktif (tidak di-mute) setiap kali halaman di-refresh
+    this.muted = false;
+    try { localStorage.removeItem('mq_muted'); } catch {}
     this.unlockBound = false;
   }
   init() {
@@ -69,35 +72,43 @@ class AudioManager {
     if (this.ctx && this.ctx.state === 'running' && !this.bgmTimer) this.startBgmLoop();
   }
   setBgmTheme(theme) {
-    this.theme = theme === 'quiz' ? 'quiz' : 'adventure';
+    const allowed = ['adventure', 'lab', 'battle', 'game'];
+    const next = allowed.includes(theme) ? theme : (theme === 'quiz' ? 'battle' : 'adventure');
+    const nextMs = next === 'battle' ? 165 : (next === 'game' ? 195 : (next === 'lab' ? 280 : 230));
+    const changed = this.theme !== next || this.bgmIntervalMs !== nextMs;
+    this.theme = next;
+    this.bgmIntervalMs = nextMs;
+    if (changed && this.bgmTimer) {
+      clearInterval(this.bgmTimer);
+      this.bgmTimer = null;
+      this.startBgmLoop();
+    }
   }
   startBgmLoop() {
     if (this.bgmTimer) return;
-    // Cheerful Cowboy/Archipelago Adventure Folk Melody (Hz) & Bass
-    const advLead = [
-      523.25, 0, 659.25, 783.99, 880, 0, 783.99, 659.25,
-      587.33, 659.25, 698.46, 0, 659.25, 0, 587.33, 523.25,
-      659.25, 0, 783.99, 1046.5, 880, 0, 783.99, 659.25,
-      587.33, 0, 659.25, 587.33, 523.25, 0, 392.0, 0
-    ];
-    const advBass = [
-      130.81, 0, 196.0, 0, 174.61, 0, 196.0, 0,
-      146.83, 0, 196.0, 0, 130.81, 0, 196.0, 0,
-      174.61, 0, 261.63, 0, 164.81, 0, 220.0, 0,
-      146.83, 0, 196.0, 0, 130.81, 0, 196.0, 0
-    ];
-    const quizLead = [
-      659.25, 659.25, 783.99, 880, 0, 783.99, 659.25, 587.33,
-      523.25, 587.33, 659.25, 783.99, 880, 0, 783.99, 0,
-      880, 880, 987.77, 1046.5, 0, 987.77, 880, 783.99,
-      659.25, 783.99, 659.25, 587.33, 523.25, 0, 392.0, 0
-    ];
-    const quizBass = [
-      220, 0, 220, 261.63, 196, 0, 196, 246.94,
-      174.61, 0, 174.61, 220, 196, 0, 196, 246.94,
-      220, 0, 220, 261.63, 196, 0, 196, 246.94,
-      174.61, 196, 220, 196, 130.81, 0, 196, 0
-    ];
+    // 4 Dynamic Procedural Themes matched to active mode
+    const melodies = {
+      adventure: {
+        lead: [523.25, 0, 659.25, 783.99, 880, 0, 783.99, 659.25, 587.33, 659.25, 698.46, 0, 659.25, 0, 587.33, 523.25, 659.25, 0, 783.99, 1046.5, 880, 0, 783.99, 659.25, 587.33, 0, 659.25, 587.33, 523.25, 0, 392.0, 0],
+        bass: [130.81, 0, 196.0, 0, 174.61, 0, 196.0, 0, 146.83, 0, 196.0, 0, 130.81, 0, 196.0, 0, 174.61, 0, 261.63, 0, 164.81, 0, 220.0, 0, 146.83, 0, 196.0, 0, 130.81, 0, 196.0, 0],
+        wave: 'triangle', leadVol: 0.21, shakerVol: 0.08
+      },
+      lab: {
+        lead: [523.25, 0, 659.25, 0, 783.99, 0, 659.25, 0, 587.33, 0, 698.46, 0, 659.25, 0, 523.25, 0, 440.0, 0, 523.25, 0, 659.25, 0, 587.33, 0, 493.88, 0, 587.33, 0, 523.25, 0, 392.0, 0],
+        bass: [130.81, 0, 0, 196.0, 174.61, 0, 0, 130.81, 146.83, 0, 0, 196.0, 130.81, 0, 0, 196.0, 110.0, 0, 0, 164.81, 174.61, 0, 0, 130.81, 123.47, 0, 0, 146.83, 130.81, 0, 0, 0],
+        wave: 'sine', leadVol: 0.19, shakerVol: 0.03
+      },
+      battle: {
+        lead: [440, 0, 523.25, 587.33, 659.25, 0, 659.25, 783.99, 880, 0, 783.99, 659.25, 587.33, 659.25, 523.25, 0, 440, 440, 523.25, 587.33, 659.25, 783.99, 880, 0, 987.77, 880, 783.99, 659.25, 587.33, 523.25, 440, 0],
+        bass: [110, 110, 164.81, 110, 146.83, 146.83, 220, 146.83, 164.81, 164.81, 246.94, 164.81, 130.81, 146.83, 164.81, 110, 110, 110, 164.81, 110, 130.81, 130.81, 196, 130.81, 146.83, 146.83, 220, 146.83, 164.81, 196, 220, 0],
+        wave: 'sawtooth', leadVol: 0.14, shakerVol: 0.16
+      },
+      game: {
+        lead: [587.33, 659.25, 783.99, 0, 880, 783.99, 659.25, 587.33, 523.25, 587.33, 659.25, 0, 783.99, 659.25, 587.33, 0, 659.25, 783.99, 880, 1046.5, 880, 0, 783.99, 659.25, 587.33, 659.25, 783.99, 659.25, 523.25, 0, 392, 0],
+        bass: [146.83, 0, 220, 0, 196, 0, 293.66, 0, 130.81, 0, 196, 0, 174.61, 0, 220, 0, 164.81, 0, 246.94, 0, 196, 0, 261.63, 0, 146.83, 0, 196, 0, 130.81, 0, 196, 0],
+        wave: 'triangle', leadVol: 0.22, shakerVol: 0.12
+      }
+    };
 
     const playNote = (freq, dur, wave, vol, t) => {
       const o = this.ctx.createOscillator();
@@ -133,20 +144,19 @@ class AudioManager {
       if (!this.ctx || this.ctx.state !== 'running' || this.muted || this.bgmPaused) return;
       const t = this.ctx.currentTime + 0.02;
       const s = this.bgmStep % 32;
-      const isQuiz = this.theme === 'quiz';
-      const lead = isQuiz ? quizLead[s] : advLead[s];
-      const bass = isQuiz ? quizBass[s] : advBass[s];
-      if (lead) playNote(lead, isQuiz ? 0.22 : 0.28, 'triangle', 0.22, t);
-      if (bass) playNote(bass, 0.34, 'sine', 0.28, t);
-      if (s % 2 === 1) playShaker(isQuiz ? 0.14 : 0.09, t);
+      const tr = melodies[this.theme] || melodies.adventure;
+      const lead = tr.lead[s];
+      const bass = tr.bass[s];
+      if (lead) playNote(lead, this.theme === 'battle' ? 0.16 : 0.25, tr.wave, tr.leadVol, t);
+      if (bass) playNote(bass, this.theme === 'battle' ? 0.22 : 0.32, 'sine', 0.28, t);
+      if (s % 2 === 1 || (this.theme === 'battle' && s % 2 === 0)) playShaker(tr.shakerVol, t);
       this.bgmStep++;
-    }, 225);
+    }, this.bgmIntervalMs);
   }
   pauseBgm() { this.bgmPaused = true; }
   resumeBgm() { this.bgmPaused = false; }
   toggleMute() {
     this.muted = !this.muted;
-    localStorage.setItem('mq_muted', this.muted);
     if (this.ctx && this.bgmGain && this.sfxGain) {
       const now = this.ctx.currentTime;
       this.bgmGain.gain.setTargetAtTime(this.muted ? 0 : 0.16, now, 0.04);
@@ -248,6 +258,7 @@ class ExpeditionState {
       classCode: '',
       classCodes: [],
       avatar: 'penjelajah',
+      photoUrl: '',
       coins: 0,
       totalCorrect: 0,
       totalAnswered: 0,
@@ -500,13 +511,62 @@ function pageLabel(page) {
     teacher: 'Ruang Guru',
     escape: 'Escape Room Detektif',
     market: 'Simulasi Pasar Pulau',
-    builder: 'Pembuat Tantangan'
+    builder: 'Pembuat Tantangan',
+    globalchat: 'Chat Global'
   };
   return map[page] || 'Lobby Utama';
 }
 
-function explorerImg(cls = 'portrait-card') {
-  return `<img class="${cls}" src="assets/explorer-hero.jpg" alt="Penjelajah Ekspedisi">`;
+function portraitSrcOf(photoUrl) {
+  const s = String(photoUrl || '');
+  return s.startsWith('data:image/') ? s : 'assets/explorer-hero.jpg';
+}
+
+function explorerImg(cls = 'portrait-card', srcOverride = '') {
+  const src = srcOverride ? portraitSrcOf(srcOverride) : portraitSrcOf(state.photoUrl);
+  return `<img class="${cls}" src="${src}" alt="Penjelajah Ekspedisi">`;
+}
+
+function triggerProfilePhotoUpload() {
+  audio.play('click');
+  const inp = $('#profilePhotoInput');
+  if (inp) {
+    inp.value = '';
+    inp.click();
+  }
+}
+
+function handleProfilePhotoFile(input) {
+  const file = input && input.files && input.files[0];
+  if (!file || !file.type.startsWith('image/')) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    const img = new Image();
+    img.onload = () => {
+      const sz = 128;
+      const cv = document.createElement('canvas');
+      cv.width = sz;
+      cv.height = sz;
+      const ctx = cv.getContext('2d');
+      const minSide = Math.min(img.width, img.height);
+      const sx = (img.width - minSide) / 2;
+      const sy = (img.height - minSide) / 2;
+      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, sz, sz);
+      state.photoUrl = cv.toDataURL('image/jpeg', 0.78);
+      state.save('Upload Foto Profil');
+      audio.play('coin');
+      render();
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearProfilePhoto() {
+  state.photoUrl = '';
+  state.save('Reset Foto Profil');
+  audio.play('click');
+  render();
 }
 function guardianImg(islandId, cls = 'portrait-medallion') {
   const isl = islands.find(x => x.id === islandId) || islands[0];
@@ -550,6 +610,7 @@ function createConfetti(count = 28) {
 
 function clearTimers() {
   if (blitzTimer) { clearInterval(blitzTimer); blitzTimer = null; }
+  if (typeof globalChatPollIv !== 'undefined' && globalChatPollIv) { clearInterval(globalChatPollIv); globalChatPollIv = null; }
   if (typeof stopWorldSync === 'function') stopWorldSync();
   if (typeof stopDuelPolling === 'function') stopDuelPolling();
   if (typeof stopSnakesTimers === 'function') stopSnakesTimers();
@@ -586,15 +647,41 @@ function formatLastSeen(tsSec) {
   return new Date(n * 1000).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
 }
 
-function navigate(page, params = {}) {
+let navHistory = [];
+
+function goBack() {
+  while (navHistory.length) {
+    const prev = navHistory.pop();
+    if (prev && prev.page && prev.page !== currentPage) {
+      return navigate(prev.page, prev.params || {}, { skipHistory: true });
+    }
+  }
+  return navigate('lobby', {}, { skipHistory: true });
+}
+
+function bgmMoodForPage(page) {
+  if (['play', 'duel', 'escape'].includes(page)) return 'battle';
+  if (['snakes', 'market', 'town'].includes(page)) return 'game';
+  if (['lab', 'teacher', 'builder', 'rapor'].includes(page)) return 'lab';
+  return 'adventure';
+}
+
+function navigate(page, params = {}, opts = {}) {
   const prevPage = currentPage;
+  const prevParams = pageParams || {};
   clearTimers();
   document.activeElement?.blur?.();
+  if (page === 'login' || page === 'lobby') {
+    navHistory = [];
+  } else if (!opts.skipHistory && prevPage && prevPage !== 'login' && (prevPage !== page || JSON.stringify(prevParams) !== JSON.stringify(params))) {
+    navHistory.push({ page: prevPage, params: prevParams });
+    if (navHistory.length > 15) navHistory.shift();
+  }
   currentPage = page;
   pageParams = params;
   document.body.dataset.page = page;
   document.body.dataset.scene = page === 'lab' ? 'lab' : (['play', 'duel', 'escape'].includes(page) ? 'arena' : 'ocean');
-  audio.setBgmTheme(['play', 'duel', 'snakes', 'market'].includes(page) ? 'quiz' : 'adventure');
+  audio.setBgmTheme(bgmMoodForPage(page));
   if (params.islandId) {
     selectedIslandId = params.islandId;
     activeLabId = params.islandId;
@@ -683,13 +770,16 @@ function openCreditModal() {
 }
 function closeCreditModal() { $('#credit-modal')?.remove(); }
 
-// Streamlined Navigation Bar: No duplicate 8-button row!
+// Streamlined Navigation Bar: Back History + Improved Lobby Icon + Aligned Height Icons!
 function navBar() {
   const isLobby = currentPage === 'lobby';
+  const prevEntry = navHistory.length ? navHistory[navHistory.length - 1] : null;
+  const showSeparateBack = !isLobby && prevEntry && prevEntry.page !== 'lobby';
   return `
     <header class="nav-shell">
       <div class="nav-left">
-        ${!isLobby ? `<button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('lobby')">← Lobby</button>` : ''}
+        ${showSeparateBack ? `<button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');goBack()" title="Kembali ke halaman sebelumnya">◀ Kembali</button>` : ''}
+        ${!isLobby ? `<button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('lobby')" title="Kembali ke Lobby">🏠 Lobby</button>` : ''}
         <span class="hud-plate">${state.avatarIcon} ${esc(state.name)} ${state.role === 'teacher' ? '· Guru' : `· ⭐ ${state.getTotalStars()}`}</span>
         ${state.role === 'teacher' && currentPage !== 'teacher'
           ? `<button class="gbtn gbtn-red gbtn-sm" onclick="audio.play('click');openTeacherDashboard()">👑 Ruang Guru</button>` : ''}
@@ -697,8 +787,8 @@ function navBar() {
 
       <div class="nav-right">
         <span class="hud-plate tnum">🪙 ${state.coins}</span>
-        <button class="gbtn gbtn-round" onclick="openHelpModal()" title="Panduan">?</button>
-        <button class="gbtn gbtn-round" onclick="toggleSound()" title="Suara (M)">${audio.muted ? '🔇' : '🔊'}</button>
+        <button class="gbtn gbtn-gold gbtn-icon" onclick="openHelpModal()" title="Panduan" aria-label="Panduan">❓</button>
+        <button class="gbtn gbtn-gold gbtn-icon" onclick="toggleSound()" title="Suara &amp; Musik (M)" aria-label="Suara &amp; Musik">${audio.muted ? '🔇' : '🔊'}</button>
         <button class="gbtn gbtn-red gbtn-sm" onclick="doLogout()" title="Keluar dari akun">🚪 Keluar</button>
       </div>
     </header>`;
@@ -723,6 +813,7 @@ function render() {
     case 'escape': renderEscapeRoom(); break;
     case 'market': renderMarketSim(); break;
     case 'builder': renderQuizBuilder(); break;
+    case 'globalchat': renderGlobalChatPage(); break;
     default: renderLogin();
   }
 }
@@ -739,9 +830,9 @@ function renderLogin() {
       <div class="login-stage">
         <div class="login-top-bar">
           <button class="gbtn gbtn-red gbtn-sm" id="teacherPortalBtn" onclick="openTeacherAuthModal()">👑 Akun Guru</button>
-          <button class="gbtn gbtn-round" id="creditInfoBtn" onclick="openCreditModal()" title="Info Pembuat" aria-label="Info Pembuat">i</button>
-          <button class="gbtn gbtn-round" onclick="openHelpModal()" title="Panduan">?</button>
-          <button class="gbtn gbtn-round" onclick="toggleSound()" title="Suara & Musik">${audio.muted ? '🔇' : '🔊'}</button>
+          <button class="gbtn gbtn-gold gbtn-icon" id="creditInfoBtn" onclick="openCreditModal()" title="Info Pembuat" aria-label="Info Pembuat">ℹ️</button>
+          <button class="gbtn gbtn-gold gbtn-icon" onclick="openHelpModal()" title="Panduan" aria-label="Panduan">❓</button>
+          <button class="gbtn gbtn-gold gbtn-icon" onclick="toggleSound()" title="Suara &amp; Musik" aria-label="Suara &amp; Musik">${audio.muted ? '🔇' : '🔊'}</button>
         </div>
 
         <div style="text-align:center">
@@ -1097,11 +1188,15 @@ function renderLobby() {
   app().innerHTML = `
     <div class="wrap">
       ${navBar()}
+      <input type="file" id="profilePhotoInput" accept="image/*" hidden onchange="handleProfilePhotoFile(this)">
 
       <div class="panel tight lobby-head">
         <div class="lobby-user">
-          ${explorerImg('portrait-medallion')}
-          <div>
+          <div class="avatar-upload-box" onclick="triggerProfilePhotoUpload()" title="Klik untuk unggah foto profil">
+            ${explorerImg('portrait-medallion')}
+            <span class="avatar-cam-tag">📷</span>
+          </div>
+          <div style="min-width:0">
             <h1 style="font-family:var(--f-display);font-size:clamp(1.45rem,3.4vw,2rem);line-height:1.15;color:#543211">
               Selamat Datang, ${esc(state.name)}! ${petIcon ? `<span title="Pet Aktif">${petIcon}</span>` : ''}
             </h1>
@@ -1111,23 +1206,29 @@ function renderLobby() {
               const lbl = activeEntry ? activeEntry.label : 'Kelas';
               return `
                 <div class="meta-action-row">
-                  <span class="badge-pill">👑 Mode Pengajar</span>
+                  <span class="badge-pill">👑 Pengajar</span>
                   <span class="class-code-pill tnum">🏫 ${esc(lbl)}: <b>${esc(state.classCode || '-')}</b></span>
-                  <button class="gbtn gbtn-gold gbtn-sm" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="copyTeacherClassCode(this)">📋 Salin</button>
-                  <button class="gbtn gbtn-wood gbtn-sm" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="openManageClassesModal()">🏫 Kelas (${entries.length})</button>
+                  <button class="gbtn gbtn-gold gbtn-sm" style="--h:34px;--cap:11px;font-size:0.78rem" onclick="copyTeacherClassCode(this)">📋 Salin</button>
+                  <button class="gbtn gbtn-wood gbtn-sm" style="--h:34px;--cap:11px;font-size:0.78rem" onclick="openManageClassesModal()">🏫 Kelas (${entries.length})</button>
                 </div>`;
             })() : `
               <p class="heading-sub" style="font-size:0.94rem;color:var(--ink-soft)">
                 Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · ⭐ <b>${state.getTotalStars()}</b> · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>
               </p>
             `}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+              <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="triggerProfilePhotoUpload()">📷 ${state.photoUrl ? 'Ganti Foto Profil' : 'Upload Foto Profil'}</button>
+              ${state.photoUrl ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="clearProfilePhoto()">🖼️ Reset Avatar</button>` : ''}
+            </div>
           </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="lobby-actions-right">
           <button class="gbtn gbtn-gold gbtn-sm" onclick="audio.play('click');navigate('leaderboard')">🏆 Papan Peringkat</button>
-          <button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('rapor')">📓 Rapor & Lencana</button>
+          <button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('rapor')">📓 Rapor &amp; Lencana</button>
+          <button class="gbtn gbtn-blue gbtn-sm" onclick="openGlobalChat()">💬 Chat Global</button>
           ${state.role === 'teacher'
-            ? `<button class="gbtn gbtn-red gbtn-sm" onclick="openTeacherDashboard()">👑 Database Siswa</button><button class="gbtn gbtn-green gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>`
+            ? `<button class="gbtn gbtn-red gbtn-sm" onclick="openTeacherDashboard()">👑 Database Siswa</button>
+               <button class="gbtn gbtn-green gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>`
             : `<button class="gbtn gbtn-sm" onclick="openJoinClassModal()">🏫 ${state.classCode ? 'Ganti Kelas' : 'Gabung Kelas'}</button>`}
         </div>
       </div>
@@ -1528,13 +1629,16 @@ function openStudentDetailModal(usernameKey) {
   m.innerHTML = `
     <div class="panel modal-card" style="max-width:820px;display:grid;gap:12px">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
-        <div>
-          <h2 style="font-family:var(--f-display);color:#543211;font-size:1.42rem">🔍 Detail Lengkap Siswa: ${esc(s.name)}</h2>
-          <div style="font-size:0.86rem;color:var(--ink-soft);font-weight:600;margin-top:4px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            <span>${s.online ? '<b style="color:#15803d">🟢 Online sekarang</b>' : `⚪ Offline (${esc(formatLastSeen(s.lastSeenAt || s.updatedAt))})`}</span>
-            <span>· Kelas: <b>${esc(s.classCode || '-')}</b></span>
-            <span>· Pangkat: <b>${esc(rankName)}</b></span>
-            <span>· Aktivitas: <b>${esc(s.lastActivity || '-')}</b></span>
+        <div style="display:flex;align-items:center;gap:12px">
+          <img class="portrait-medallion" style="width:58px;height:58px" src="${portraitSrcOf(p.photoUrl)}" alt="${esc(s.name)}">
+          <div>
+            <h2 style="font-family:var(--f-display);color:#543211;font-size:1.42rem">🔍 Detail Lengkap Siswa: ${esc(s.name)}</h2>
+            <div style="font-size:0.86rem;color:var(--ink-soft);font-weight:600;margin-top:4px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <span>${s.online ? '<b style="color:#15803d">🟢 Online sekarang</b>' : `⚪ Offline (${esc(formatLastSeen(s.lastSeenAt || s.updatedAt))})`}</span>
+              <span>· Kelas: <b>${esc(s.classCode || '-')}</b></span>
+              <span>· Pangkat: <b>${esc(rankName)}</b></span>
+              <span>· Aktivitas: <b>${esc(s.lastActivity || '-')}</b></span>
+            </div>
           </div>
         </div>
         <button class="gbtn gbtn-red gbtn-round" style="width:36px;height:36px" onclick="$('#student-detail-modal')?.remove()">×</button>
@@ -1692,35 +1796,39 @@ function renderTeacherDashboard(loaded = false) {
     <div class="wrap">
       ${navBar()}
       <div style="display:grid;gap:14px">
-        <div class="panel" style="display:grid;gap:14px">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-            <div>
-              <h1 class="gh wood" style="font-size:clamp(1.45rem,3.4vw,1.85rem);margin-bottom:2px">👑 Ruang Guru — Database Progres Siswa</h1>
-              <div class="meta-action-row">
-                <span class="class-code-pill tnum">🏫 ${isAllScope ? 'Semua Kelas' : esc(activeEntry ? activeEntry.label : 'Kelas')}: <b>${isAllScope ? `${entries.length} Kelas` : esc(state.classCode || '-')}</b></span>
-                ${!isAllScope ? `<button class="gbtn gbtn-gold gbtn-sm" id="teacherCopyBtn" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="copyTeacherClassCode(this)">📋 Salin</button>` : ''}
-                <span class="badge-pill tnum">👥 Siswa tercatat: <b>${teacherStudentsCache.length}</b></span>
-              </div>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button class="gbtn gbtn-green gbtn-sm" onclick="openTeacherDashboard()">🔄 Segarkan Data</button>
-              <button class="gbtn gbtn-gold gbtn-sm" onclick="exportStudentsCSV()">📥 Ekspor CSV</button>
-              <button class="gbtn gbtn-sm" onclick="navigate('town')">🌍 Pantau Open World</button>
-              <button class="gbtn gbtn-red gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>
-              <button class="gbtn gbtn-red gbtn-sm" onclick="openDeleteAccountModal()">🗑️ Hapus Akun Saya</button>
+        <div class="panel" style="display:grid;gap:12px">
+          <div class="guru-split-bar">
+            <h1 class="gh wood" style="font-size:clamp(1.4rem,3.2vw,1.82rem);margin:0">👑 Ruang Guru — Database Progres Siswa</h1>
+            <div class="guru-toolbar-group">
+              <span class="class-code-pill tnum">🏫 ${isAllScope ? 'Semua Kelas' : esc(activeEntry ? activeEntry.label : 'Kelas')}: <b>${isAllScope ? `${entries.length} Kelas` : esc(state.classCode || '-')}</b></span>
+              ${!isAllScope ? `<button class="gbtn gbtn-gold gbtn-sm" id="teacherCopyBtn" style="--h:34px;--cap:11px;font-size:0.78rem" onclick="copyTeacherClassCode(this)">📋 Salin</button>` : ''}
+              <span class="badge-pill tnum">👥 Siswa tercatat: <b>${teacherStudentsCache.length}</b></span>
             </div>
           </div>
 
-          <div class="class-tab-strip">
-            ${entries.map(e => `
-              <button class="class-tab-pill ${!isAllScope && state.classCode === e.code ? 'active' : ''}" onclick="selectTeacherClass('${esc(e.code)}')">
-                🏫 ${esc(e.label)} · <span class="tnum">${esc(e.code)}</span>
-              </button>`).join('')}
-            ${entries.length > 1 ? `
-              <button class="class-tab-pill ${isAllScope ? 'active' : ''}" onclick="setTeacherDashboardScope('all')">
-                📚 Semua Kelas (${entries.length})
-              </button>` : ''}
-            <button class="gbtn gbtn-green gbtn-sm" style="--h:32px;--cap:10px;font-size:0.78rem" onclick="openManageClassesModal()">➕ Kelola / Tambah Kelas</button>
+          <div class="guru-split-bar" style="border-top:2px solid #e7d1a8;padding-top:10px">
+            <div class="guru-toolbar-group">
+              ${entries.map(e => `
+                <button class="class-tab-pill ${!isAllScope && state.classCode === e.code ? 'active' : ''}" onclick="selectTeacherClass('${esc(e.code)}')">
+                  🏫 ${esc(e.label)} · <span class="tnum">${esc(e.code)}</span>
+                </button>`).join('')}
+              ${entries.length > 1 ? `
+                <button class="class-tab-pill ${isAllScope ? 'active' : ''}" onclick="setTeacherDashboardScope('all')">
+                  📚 Semua Kelas (${entries.length})
+                </button>` : ''}
+            </div>
+            <button class="gbtn gbtn-green gbtn-sm" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="openManageClassesModal()">➕ Kelola / Tambah Kelas</button>
+          </div>
+
+          <div class="guru-split-bar" style="background:#fff8eb;padding:8px 10px;border-radius:10px;border:1.5px solid #dec394">
+            <div class="guru-toolbar-group">
+              <button class="gbtn gbtn-green gbtn-sm" onclick="openTeacherDashboard()">🔄 Segarkan Data</button>
+              <button class="gbtn gbtn-gold gbtn-sm" onclick="exportStudentsCSV()">📥 Ekspor CSV</button>
+              <button class="gbtn gbtn-sm" onclick="navigate('town')">🌍 Open World</button>
+              <button class="gbtn gbtn-red gbtn-sm" onclick="openBuilderPage('create')">📝 Bank Soal</button>
+              <button class="gbtn gbtn-wood gbtn-sm" onclick="openGlobalChat()">💬 Chat Global</button>
+            </div>
+            <button class="gbtn gbtn-red gbtn-sm" onclick="openDeleteAccountModal()">🗑️ Hapus Akun Saya</button>
           </div>
 
           <div class="teacher-table-wrap">
@@ -3346,7 +3454,7 @@ async function renderLeaderboard() {
                 return `
                   <div class="podium-col ${rm.cls}">
                     <div style="position:relative;display:inline-block">
-                      <img class="portrait-medallion" style="width:${i === 1 ? 82 : 66}px;height:${i === 1 ? 82 : 66}px" src="assets/explorer-hero.jpg" alt="${esc(r.name)}">
+                      <img class="portrait-medallion" style="width:${i === 1 ? 82 : 66}px;height:${i === 1 ? 82 : 66}px" src="${portraitSrcOf(r.photoUrl)}" alt="${esc(r.name)}">
                       ${pet ? `<span style="position:absolute;right:-6px;bottom:-4px;font-size:1.35rem;filter:drop-shadow(0 2px 3px rgba(0,0,0,0.4))">${pet}</span>` : ''}
                     </div>
                     <b style="color:#543211;font-size:1rem">${rm.medal} ${esc(r.name)}${isMe ? ' (Anda)' : ''}</b>
@@ -3373,7 +3481,13 @@ async function renderLeaderboard() {
                 return `
                   <tr style="${isMe ? 'background:#fef3c7;font-weight:700' : ''}">
                     <td class="tnum"><b>#${idx + 1}</b></td>
-                    <td>${esc(r.name)} ${isMe ? '<span class="badge-pill" style="font-size:0.72rem;padding:1px 6px">Anda</span>' : ''}</td>
+                    <td>
+                      <div style="display:flex;align-items:center;gap:8px">
+                        <img src="${portraitSrcOf(r.photoUrl)}" alt="${esc(r.name)}" style="width:28px;height:28px;border-radius:50%;object-fit:cover;border:2px solid #d99b38;flex:none">
+                        <span>${esc(r.name)}</span>
+                        ${isMe ? '<span class="badge-pill" style="font-size:0.72rem;padding:1px 6px">Anda</span>' : ''}
+                      </div>
+                    </td>
                     <td>${hat} ${pet || '—'}</td>
                     <td class="tnum">⭐ ${r.stars}</td>
                     <td class="tnum">${r.totalCorrect} (${r.accuracy}%)</td>
@@ -3386,6 +3500,162 @@ async function renderLeaderboard() {
         </div>
       </div>
     </div>`;
+}
+
+// ── PAGE: Global Chat & Perkenalan Lintas Kelas ───────────────────
+let globalChatMessages = [];
+let globalChatLoading = false;
+let globalChatPollIv = null;
+let globalChatInputVal = '';
+
+function openGlobalChat() {
+  audio.play('click');
+  navigate('globalchat');
+  refreshGlobalChat(true);
+  if (globalChatPollIv) clearInterval(globalChatPollIv);
+  globalChatPollIv = setInterval(() => {
+    if (currentPage === 'globalchat' && document.activeElement?.id !== 'globalChatInput') {
+      refreshGlobalChat(false);
+    }
+  }, 3000);
+}
+
+async function refreshGlobalChat(showLoading = false) {
+  if (showLoading) {
+    globalChatLoading = true;
+    renderGlobalChatPage();
+  }
+  try {
+    const d = await mqApi.globalChatList();
+    if (d && d.ok) {
+      const prevLen = globalChatMessages.length;
+      const prevLast = prevLen ? globalChatMessages[prevLen - 1]?.id : '';
+      globalChatMessages = d.messages || [];
+      globalChatLoading = false;
+      const nextLast = globalChatMessages.length ? globalChatMessages[globalChatMessages.length - 1]?.id : '';
+      if (currentPage === 'globalchat' && (showLoading || prevLen !== globalChatMessages.length || prevLast !== nextLast)) {
+        renderGlobalChatPage();
+      }
+    }
+  } catch {
+    globalChatLoading = false;
+    if (currentPage === 'globalchat' && showLoading) renderGlobalChatPage();
+  }
+}
+
+async function sendGlobalChatMessage() {
+  const inp = $('#globalChatInput');
+  const text = (inp?.value || globalChatInputVal || '').trim();
+  if (!text) return;
+  globalChatInputVal = '';
+  if (inp) inp.value = '';
+  audio.play('click');
+  try {
+    const d = await mqApi.globalChatSend({
+      name: state.name,
+      role: state.role,
+      avatar: state.avatar,
+      photoUrl: state.photoUrl || '',
+      classCode: state.classCode || '',
+      text
+    });
+    if (d && d.ok) {
+      globalChatMessages = d.messages || [];
+      audio.play('coin');
+      if (currentPage === 'globalchat') renderGlobalChatPage();
+    }
+  } catch {}
+}
+
+async function deleteGlobalChatMessage(msgId) {
+  if (state.role !== 'teacher' || !msgId) return;
+  audio.play('click');
+  try {
+    const d = await mqApi.globalChatDelete({
+      msgId,
+      requesterName: state.name,
+      requesterRole: state.role
+    });
+    if (d && d.ok) {
+      globalChatMessages = d.messages || [];
+      if (currentPage === 'globalchat') renderGlobalChatPage();
+    }
+  } catch {}
+}
+
+function renderGlobalChatPage() {
+  const myKey = String(state.name || '').trim().toLowerCase();
+  const formatRankChip = msg => {
+    if (msg.role === 'teacher') return '<span class="gchat-rank-pill teacher">👑 Guru</span>';
+    const r = Number(msg.rank || 0);
+    if (r === 1) return '<span class="gchat-rank-pill tnum">🥇 #1 Global</span>';
+    if (r === 2) return '<span class="gchat-rank-pill tnum">🥈 #2 Global</span>';
+    if (r === 3) return '<span class="gchat-rank-pill tnum">🥉 #3 Global</span>';
+    if (r > 0) return `<span class="gchat-rank-pill tnum">🌍 #${r}</span>`;
+    return '<span class="gchat-rank-pill">🌱 Baru</span>';
+  };
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${navBar()}
+      <div class="panel" style="max-width:860px;margin:0 auto;display:grid;gap:12px">
+        <div class="guru-split-bar">
+          <div>
+            <h1 class="gh wood" style="font-size:clamp(1.45rem,3.4vw,1.9rem);margin:0">💬 Obrolan Global Kerajaan Angka</h1>
+            <p class="heading-sub" style="font-size:0.86rem;color:var(--ink-soft);margin-top:4px">
+              Sapa &amp; berkenalan dengan penjelajah dari berbagai kelas! Peringkat global tampil otomatis di sebelah nama.
+            </p>
+          </div>
+          <div class="guru-toolbar-group">
+            <span class="badge-pill tnum">💬 ${globalChatMessages.length} Pesan</span>
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="refreshGlobalChat(true)">🔄 Segarkan</button>
+          </div>
+        </div>
+
+        <div class="global-chat-log" id="globalChatLog">
+          ${globalChatLoading && !globalChatMessages.length
+            ? '<p style="text-align:center;color:var(--ink-soft);padding:20px">Memuat obrolan global…</p>'
+            : (globalChatMessages.length
+              ? globalChatMessages.map(m => {
+                  const isMine = m.key === myKey;
+                  const cls = m.role === 'teacher' ? 'teacher' : (isMine ? 'mine' : '');
+                  return `
+                    <div class="gchat-item ${cls}">
+                      <img src="${portraitSrcOf(m.photoUrl)}" alt="${esc(m.name)}" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:2.5px solid #d99b38;flex:none">
+                      <div style="flex:1;min-width:0">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                            <b style="color:#543211;font-size:0.94rem">${esc(m.name)}</b>
+                            ${formatRankChip(m)}
+                            ${m.classCode ? `<span style="font-size:0.74rem;color:#0f5f7d;font-weight:700">[${esc(m.classCode)}]</span>` : ''}
+                          </div>
+                          <div style="display:flex;align-items:center;gap:6px">
+                            <small style="color:var(--ink-soft);font-size:0.74rem">${esc(m.time || '')}</small>
+                            ${state.role === 'teacher'
+                              ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:26px;--cap:8px;font-size:0.72rem" onclick="deleteGlobalChatMessage('${esc(m.id)}')">🗑️ Hapus</button>`
+                              : ''}
+                          </div>
+                        </div>
+                        <p style="margin-top:4px;font-size:0.92rem;color:#2b1e10;word-break:break-word">${esc(m.text)}</p>
+                      </div>
+                    </div>`;
+                }).join('')
+              : '<p style="text-align:center;color:var(--ink-soft);padding:24px">Belum ada obrolan global. Jadilah penjelajah pertama yang menyapa temanmu!</p>')}
+        </div>
+
+        <form style="display:flex;gap:8px;align-items:center" onsubmit="event.preventDefault();sendGlobalChatMessage()">
+          <input class="input-journal" id="globalChatInput" maxlength="180" autocomplete="off"
+            value="${esc(globalChatInputVal)}"
+            oninput="globalChatInputVal=this.value"
+            placeholder="Tulis sapaan atau kenalan dengan teman di sini…"
+            style="text-align:left;padding:9px 12px;font-size:0.96rem">
+          <button class="gbtn gbtn-green gbtn-sm" type="submit">📤 Kirim</button>
+        </form>
+      </div>
+    </div>`;
+
+  const box = $('#globalChatLog');
+  if (box) box.scrollTop = box.scrollHeight;
 }
 
 // ── PAGE: Rapor & Sertifikat / Cetak PDF ──────────────────────────

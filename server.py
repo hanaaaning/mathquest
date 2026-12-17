@@ -89,6 +89,19 @@ def init_db():
                 created_at INTEGER NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS global_chat (
+                id TEXT PRIMARY KEY,
+                username_key TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'student',
+                avatar TEXT NOT NULL DEFAULT 'penjelajah',
+                photo_url TEXT NOT NULL DEFAULT '',
+                class_code TEXT NOT NULL DEFAULT '',
+                text TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+        """)
     conn.close()
 
 
@@ -385,6 +398,7 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                     "usernameKey": r["username_key"],
                     "name": r["display_name"],
                     "avatar": r["avatar"],
+                    "photoUrl": str(prog.get("photoUrl", "") or ""),
                     "classCode": r_cc,
                     "stars": stars,
                     "totalCorrect": cor,
@@ -578,6 +592,13 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                         if tp in class_bank:
                             class_bank[tp].append(q)
             return self.send_json(200, {"ok": True, "quizzes": quizzes, "classBank": class_bank})
+
+        if parsed.path == "/api/global_chat":
+            with LOCK:
+                conn = get_db()
+                msgs = fetch_global_chat(conn)
+                conn.close()
+            return self.send_json(200, {"ok": True, "messages": msgs})
 
         return super().do_GET()
 
@@ -1312,6 +1333,63 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 SNAKES_DUELS.pop(did, None)
             return self.send_json(200, {"ok": True})
 
+        if parsed.path == "/api/global_chat/send":
+            name = str(data.get("name", "")).strip()[:30]
+            text = str(data.get("text", "")).strip()[:180]
+            if not name or not text:
+                return self.send_json(400, {"ok": False, "error": "Nama atau isi pesan kosong."})
+            key = name.lower()
+            role = "teacher" if data.get("role") == "teacher" else "student"
+            avatar = str(data.get("avatar", "penjelajah")).strip()[:30] or "penjelajah"
+            photo_url = str(data.get("photoUrl", "")).strip()[:40000]
+            cc = clean_room_code(data.get("classCode", ""))
+            mid = f"gc{int(time.time() * 1000)}_{random.randint(100, 999)}"
+            now_ms = int(time.time() * 1000)
+            with LOCK:
+                conn = get_db()
+                u_row = conn.execute("SELECT role, display_name, class_code, progress_json FROM users WHERE username_key = ?", (key,)).fetchone()
+                if u_row:
+                    role = u_row["role"] or role
+                    name = u_row["display_name"] or name
+                    cc = clean_room_code(u_row["class_code"]) or cc
+                    if not photo_url:
+                        try:
+                            photo_url = str(json.loads(u_row["progress_json"] or "{}").get("photoUrl", "") or "")[:40000]
+                        except Exception:
+                            pass
+                with conn:
+                    conn.execute(
+                        "INSERT INTO global_chat (id, username_key, display_name, role, avatar, photo_url, class_code, text, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (mid, key, name, role, avatar, photo_url, cc, text, now_ms),
+                    )
+                    conn.execute(
+                        "DELETE FROM global_chat WHERE id NOT IN (SELECT id FROM global_chat ORDER BY created_at DESC LIMIT 100)"
+                    )
+                msgs = fetch_global_chat(conn)
+                conn.close()
+            return self.send_json(200, {"ok": True, "messages": msgs})
+
+        if parsed.path == "/api/global_chat/delete":
+            msg_id = str(data.get("msgId", "")).strip()
+            req_name = str(data.get("requesterName", "")).strip()
+            req_key = req_name.lower()
+            req_role = str(data.get("requesterRole", "")).strip()
+            if not msg_id or not req_key:
+                return self.send_json(400, {"ok": False, "error": "Data tidak lengkap."})
+            with LOCK:
+                conn = get_db()
+                u_row = conn.execute("SELECT role FROM users WHERE username_key = ?", (req_key,)).fetchone()
+                is_teacher = (u_row and u_row["role"] == "teacher") or (req_role == "teacher" and not u_row)
+                if not is_teacher:
+                    conn.close()
+                    return self.send_json(403, {"ok": False, "error": "Hanya Guru yang dapat menghapus pesan global."})
+                with conn:
+                    conn.execute("DELETE FROM global_chat WHERE id = ?", (msg_id,))
+                msgs = fetch_global_chat(conn)
+                conn.close()
+            return self.send_json(200, {"ok": True, "messages": msgs})
+
         if parsed.path == "/api/custom_quizzes/create":
             title = str(data.get("title", "")).strip()[:80]
             topic = str(data.get("topic", "all")).strip()
@@ -1708,6 +1786,54 @@ def calc_acc(progress: dict) -> int:
     ans = int(progress.get("totalAnswered", 0) or 0)
     cor = int(progress.get("totalCorrect", 0) or 0)
     return round((cor / ans) * 100) if ans > 0 else 0
+
+
+def compute_global_rank_map(conn) -> dict:
+    rows = conn.execute("SELECT username_key, progress_json FROM users WHERE role = 'student'").fetchall()
+    scored = []
+    for r in rows:
+        try:
+            prog = json.loads(r["progress_json"] or "{}")
+        except Exception:
+            prog = {}
+        stars = calc_stars(prog)
+        cor = int(prog.get("totalCorrect", 0) or 0)
+        streak = int(prog.get("bestStreak", 0) or 0)
+        scored.append((r["username_key"], stars * 100 + cor * 15 + streak * 10, stars, cor))
+    scored.sort(key=lambda x: (-x[1], -x[2], -x[3]))
+    return {item[0]: idx + 1 for idx, item in enumerate(scored)}
+
+
+def fetch_global_chat(conn) -> list:
+    rank_map = compute_global_rank_map(conn)
+    photo_rows = conn.execute("SELECT username_key, progress_json FROM users").fetchall()
+    photo_map = {}
+    for pr in photo_rows:
+        try:
+            photo_map[pr["username_key"]] = str(json.loads(pr["progress_json"] or "{}").get("photoUrl", "") or "")
+        except Exception:
+            pass
+    rows = conn.execute("SELECT * FROM global_chat ORDER BY created_at DESC LIMIT 60").fetchall()
+    rows.reverse()
+    out = []
+    for r in rows:
+        uk = r["username_key"]
+        ts_sec = float(r["created_at"] or 0) / 1000.0
+        time_str = time.strftime("%H:%M", time.localtime(ts_sec)) if ts_sec > 0 else ""
+        out.append({
+            "id": r["id"],
+            "key": uk,
+            "name": r["display_name"],
+            "role": r["role"],
+            "avatar": r["avatar"],
+            "photoUrl": photo_map.get(uk) or r["photo_url"] or "",
+            "classCode": r["class_code"] or "",
+            "rank": 0 if r["role"] == "teacher" else int(rank_map.get(uk, 0)),
+            "text": r["text"],
+            "time": time_str,
+            "createdAt": int(r["created_at"] or 0),
+        })
+    return out
 
 
 if __name__ == "__main__":

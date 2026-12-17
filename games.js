@@ -949,13 +949,14 @@ function applySnakesPvpSnapshot(md, forceRender = false) {
     snakesPvp.clashReplay = lc;
     if (snakesPvp.clashTo) clearTimeout(snakesPvp.clashTo);
     triggerDuelClash(myDmg, oppDmg, myMove, oppMove);
+    audio.setBgmTheme('battle');
     audio.play(myOk ? 'slash' : 'shield');
     setTimeout(() => audio.play(myOk ? 'clash' : 'wrong'), 340);
     if (currentPage === 'snakes') renderSnakesLadders();
     snakesPvp.clashTo = setTimeout(() => {
       snakesPvp.clashReplay = null;
       stopDuelCanvas();
-      if (currentPage === 'snakes') renderSnakesLadders();
+      if (currentPage === 'snakes') { audio.setBgmTheme('game'); renderSnakesLadders(); }
     }, 1500);
   }
 
