@@ -480,21 +480,60 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   background: #fef9c3;
   border-color: #eab308;
 }
-.gchat-rank-pill {
+.gchat-rank-tag {
   display: inline-flex;
   align-items: center;
-  padding: 2px 4px 3px;
-  border-style: solid;
-  border-width: 0 10px;
-  border-image: url('assets/btn-gold.png') 0 145 fill / 0 10px / 0 stretch;
-  color: #3f2205;
-  font-size: 0.72rem;
+  gap: 3px;
+  font-size: 0.78rem;
   font-weight: 800;
+  color: #9a5b13;
+  letter-spacing: 0.01em;
 }
-.gchat-rank-pill.teacher {
-  border-image: url('assets/btn-red.png') 0 145 fill / 0 10px / 0 stretch;
-  color: #fff;
+.gchat-rank-tag.teacher {
+  color: #b91c1c;
 }
+.gchat-flag-tag {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #b91c1c;
+  background: #fee2e2;
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+.login-hero-cv {
+  width: 225px;
+  max-width: 100%;
+  aspect-ratio: 225 / 245;
+  height: auto;
+  border-radius: 18px;
+  border: 4px solid #d99b38;
+  box-shadow: 0 7px 0 #4d2c0f, 0 16px 28px rgba(0, 0, 0, 0.42);
+  background: #0d3a54;
+  display: block;
+  cursor: pointer;
+}
+.sys-notice-strip {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.sys-notice-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 2px solid #d97706;
+  background: rgba(254, 243, 199, 0.96);
+  color: #78350f;
+  font-size: 0.86rem;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.16);
+}
+.sys-notice-item.ban { border-color: #dc2626; background: rgba(254, 226, 226, 0.96); color: #7f1d1d; }
+.sys-notice-item.update { border-color: #0284c7; background: rgba(224, 242, 254, 0.96); color: #0c4a6e; }
+.sys-notice-item.maint { border-color: #d97706; background: rgba(254, 249, 195, 0.96); color: #713f12; }
 .market-stage {
   border-radius: 14px;
   border: 3px solid #8a5624;
@@ -1236,17 +1275,20 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
 
 .badge-pill {
   border-style: solid;
-  border-width: 0 14px;
-  border-image: url('assets/btn-wood.png') 0 145 fill / 0 14px / 0 stretch;
+  border-width: 0 16px;
+  border-image: url('assets/btn-wood.png') 0 145 fill / 0 16px / 0 stretch;
   background: none;
-  padding: 5px 4px 7px;
+  min-height: 38px;
+  height: 38px;
+  padding: 5px 6px 8px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   color: #fff6dc;
   font-weight: 700;
   font-size: 0.85rem;
-  line-height: 1.2;
+  line-height: 1.15;
+  white-space: nowrap;
   text-shadow: 0 1.5px 0 #3d2109;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.25));
 }
@@ -1490,15 +1532,18 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 4px 7px;
+  min-height: 38px;
+  height: 38px;
+  padding: 5px 6px 8px;
   border-style: solid;
-  border-width: 0 14px;
-  border-image: url('assets/btn-blue.png') 0 145 fill / 0 14px / 0 stretch;
+  border-width: 0 16px;
+  border-image: url('assets/btn-blue.png') 0 145 fill / 0 16px / 0 stretch;
   background: transparent;
   color: #fff;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
   font-weight: 800;
   font-size: 0.85rem;
+  white-space: nowrap;
 }
 
 /* ── Scratchpad (Kertas Hitung) ──────────────────────────────────── */
@@ -1562,15 +1607,18 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 4px 8px;
+  min-height: 38px;
+  height: 38px;
+  padding: 5px 6px 8px;
   border-style: solid;
-  border-width: 0 14px;
-  border-image: url('assets/btn-wood.png') 0 145 fill / 0 14px / 0 stretch;
+  border-width: 0 16px;
+  border-image: url('assets/btn-wood.png') 0 145 fill / 0 16px / 0 stretch;
   background: transparent;
   color: #fff;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
   font-weight: 700;
   font-size: 0.84rem;
+  white-space: nowrap;
   cursor: pointer;
 }
 .class-tab-pill.active {

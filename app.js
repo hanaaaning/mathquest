@@ -512,9 +512,144 @@ function pageLabel(page) {
     escape: 'Escape Room Detektif',
     market: 'Simulasi Pasar Pulau',
     builder: 'Pembuat Tantangan',
-    globalchat: 'Chat Global'
+    globalchat: 'Chat Global',
+    admin: 'Panel Developer & Admin'
   };
   return map[page] || 'Lobby Utama';
+}
+
+// ── System Notices (Update, Larangan & Pengumuman Developer) ─────
+let systemNoticesCache = [];
+async function refreshSystemNotices(rerender = false) {
+  try {
+    const d = await mqApi.systemNoticesList?.();
+    if (d && d.ok) {
+      systemNoticesCache = d.notices || [];
+      if (rerender && ['login', 'lobby', 'globalchat'].includes(currentPage)) render();
+    }
+  } catch {}
+}
+
+function renderSystemNoticesBanner() {
+  const active = (systemNoticesCache || []).filter(n => n && n.active !== false);
+  if (!active.length) return '';
+  const meta = {
+    ban: { icon: '⛔', lbl: 'LARANGAN' },
+    update: { icon: '🆕', lbl: 'UPDATE' },
+    maint: { icon: '🛠️', lbl: 'INFO SISTEM' },
+    info: { icon: '📢', lbl: 'PENGUMUMAN' }
+  };
+  return `
+    <div class="sys-notice-strip">
+      ${active.slice(0, 3).map(n => {
+        const m = meta[n.category] || meta.info;
+        return `
+          <div class="sys-notice-item ${esc(n.category || 'info')}">
+            <span><b>${m.icon} [${m.lbl}] ${esc(n.title)}:</b> ${esc(n.text)}</span>
+          </div>`;
+      }).join('')}
+    </div>`;
+}
+
+// ── Animated Login Hero Canvas (Karakter Koboi Bergerak) ─────────
+let loginHeroAnim = { rafId: null, hopAt: 0, waveAt: 0, cache: {} };
+function getLoginHeroSprite(src) {
+  if (!loginHeroAnim.cache[src]) {
+    const im = new Image();
+    im.src = src;
+    loginHeroAnim.cache[src] = im;
+  }
+  return loginHeroAnim.cache[src];
+}
+getLoginHeroSprite('assets/bg-ocean.jpg');
+getLoginHeroSprite('assets/fighter-hero.png');
+
+function stopLoginHeroCanvas() {
+  if (loginHeroAnim.rafId) { cancelAnimationFrame(loginHeroAnim.rafId); loginHeroAnim.rafId = null; }
+}
+
+function triggerLoginHeroHop() {
+  loginHeroAnim.hopAt = performance.now();
+  audio.play('hop');
+}
+
+function syncLoginHeroCanvas() {
+  const cv = $('#loginHeroCanvas');
+  if (!cv) return;
+  stopLoginHeroCanvas();
+  const loop = now => {
+    const c = $('#loginHeroCanvas');
+    if (!c || currentPage !== 'login') { loginHeroAnim.rafId = null; return; }
+    const ctx = c.getContext('2d');
+    const W = c.width, H = c.height, t = now / 1000;
+    const bg = getLoginHeroSprite('assets/bg-ocean.jpg');
+    if (bg.complete && bg.naturalWidth > 0) ctx.drawImage(bg, -20, 0, W + 40, H);
+    else { ctx.fillStyle = '#0d3a54'; ctx.fillRect(0, 0, W, H); }
+
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
+    skyGrad.addColorStop(0, 'rgba(255, 224, 130, 0.14)');
+    skyGrad.addColorStop(0.65, 'rgba(6, 28, 44, 0.08)');
+    skyGrad.addColorStop(1, 'rgba(6, 28, 44, 0.65)');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Floating fireflies / sea sparkles
+    for (let i = 0; i < 8; i++) {
+      const sx = ((i * 37 + t * (12 + i * 2)) % (W + 20)) - 10;
+      const sy = 38 + (i * 23) % (H - 80) + Math.sin(t * 2.1 + i) * 7;
+      ctx.fillStyle = i % 2 ? 'rgba(253, 224, 71, 0.72)' : 'rgba(125, 211, 252, 0.72)';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 2.2 + Math.sin(t * 3 + i) * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const floorY = H - 22;
+    const hopElapsed = loginHeroAnim.hopAt ? (now - loginHeroAnim.hopAt) / 1000 : 9;
+    const hopY = hopElapsed < 0.5 ? -Math.sin((hopElapsed / 0.5) * Math.PI) * 26 : 0;
+    const bob = Math.sin(t * 2.4) * 4 + hopY;
+    const tilt = Math.sin(t * 1.7) * 0.03 + (hopElapsed < 0.5 ? Math.sin(hopElapsed * 14) * 0.06 : 0);
+
+    // Ground shadow
+    ctx.fillStyle = 'rgba(4, 12, 22, 0.55)';
+    ctx.beginPath();
+    ctx.ellipse(W / 2, floorY, 54 - Math.abs(hopY) * 0.4, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Animated full-body cowboy explorer sprite
+    const hero = getLoginHeroSprite('assets/fighter-hero.png');
+    if (hero.complete && hero.naturalWidth > 0) {
+      const figH = 188;
+      const figW = (hero.naturalWidth / hero.naturalHeight) * figH;
+      ctx.save();
+      ctx.translate(W / 2, floorY + bob);
+      ctx.rotate(tilt);
+      ctx.scale(1 + Math.sin(t * 2.8) * 0.015, 1 - Math.sin(t * 2.8) * 0.015);
+      ctx.drawImage(hero, -figW / 2, -figH, figW, figH);
+      ctx.restore();
+    }
+
+    // Small greeting bubble alternating every few seconds
+    const wavePhase = Math.floor(t / 3.5) % 2;
+    const badgeTxt = hopElapsed < 1.2 ? '⚔️ Siap Beraksi!' : (wavePhase === 0 ? '🧭 Ayo Petualangan!' : '💡 Halo Penjelajah!');
+    ctx.save();
+    ctx.font = '700 12px Fredoka, sans-serif';
+    const bw = ctx.measureText(badgeTxt).width + 20;
+    ctx.fillStyle = 'rgba(255, 253, 247, 0.94)';
+    ctx.strokeStyle = '#d99b38';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect((W - bw) / 2, 10, bw, 24, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#543211';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badgeTxt, W / 2, 22);
+    ctx.restore();
+
+    loginHeroAnim.rafId = requestAnimationFrame(loop);
+  };
+  loginHeroAnim.rafId = requestAnimationFrame(loop);
 }
 
 function portraitSrcOf(photoUrl) {
@@ -611,6 +746,7 @@ function createConfetti(count = 28) {
 function clearTimers() {
   if (blitzTimer) { clearInterval(blitzTimer); blitzTimer = null; }
   if (typeof globalChatPollIv !== 'undefined' && globalChatPollIv) { clearInterval(globalChatPollIv); globalChatPollIv = null; }
+  if (typeof stopLoginHeroCanvas === 'function') stopLoginHeroCanvas();
   if (typeof stopWorldSync === 'function') stopWorldSync();
   if (typeof stopDuelPolling === 'function') stopDuelPolling();
   if (typeof stopSnakesTimers === 'function') stopSnakesTimers();
@@ -662,7 +798,7 @@ function goBack() {
 function bgmMoodForPage(page) {
   if (['play', 'duel', 'escape'].includes(page)) return 'battle';
   if (['snakes', 'market', 'town'].includes(page)) return 'game';
-  if (['lab', 'teacher', 'builder', 'rapor'].includes(page)) return 'lab';
+  if (['lab', 'teacher', 'builder', 'rapor', 'admin'].includes(page)) return 'lab';
   return 'adventure';
 }
 
@@ -742,16 +878,18 @@ function openHelpModal() {
 }
 function closeHelpModal() { $('#help-modal')?.remove(); }
 
+let adminSession = { verified: false, code: '', err: '' };
+
 function openCreditModal() {
   audio.play('click');
-  if ($('#credit-modal')) return;
+  $('#credit-modal')?.remove();
   const m = document.createElement('div');
   m.id = 'credit-modal';
   m.className = 'modal-backdrop';
   m.innerHTML = `
-    <div class="panel modal-card" role="dialog" aria-modal="true" style="max-width:440px;text-align:center">
+    <div class="panel modal-card" role="dialog" aria-modal="true" style="max-width:480px;text-align:center">
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <h2 style="font-family:var(--f-display);color:#543211;font-size:1.5rem">ℹ️ Kredit Pembuat</h2>
+        <h2 style="font-family:var(--f-display);color:#543211;font-size:1.48rem">ℹ️ Info Pembuat &amp; Developer</h2>
         <button class="gbtn gbtn-red gbtn-round" onclick="closeCreditModal()">×</button>
       </div>
       <div style="padding:14px;border-radius:12px;background:#fffdf7;border:2.5px solid #c9a66b;display:grid;gap:8px;justify-items:center">
@@ -763,12 +901,67 @@ function openCreditModal() {
           <div style="font-weight:700;color:#94622b;margin-top:2px">© 2026 Mayzam Idzhar Hanafi</div>
         </div>
       </div>
+
+      <div style="padding:12px;border-radius:12px;background:#fff8eb;border:2px solid #d4b483;display:grid;gap:8px;text-align:left">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <b style="color:#7c2d12;font-size:0.96rem">🛠️ Portal Developer &amp; Admin</b>
+          <span style="font-size:0.74rem;font-weight:700;color:${adminSession.verified ? '#15803d' : '#64748b'}">
+            ${adminSession.verified ? '🟢 Akses Aktif' : '🔒 Terkunci'}
+          </span>
+        </div>
+        ${adminSession.verified ? `
+          <p style="font-size:0.84rem;color:var(--ink-soft)">Mode Developer aktif. Anda dapat mengelola akun Guru/Siswa, menerbitkan Update/Larangan, moderasi Chat/Room, dan mengakses semua fitur.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="gbtn gbtn-green gbtn-sm" style="flex:1" onclick="closeCreditModal();openAdminDashboard()">🚀 Buka Dashboard Developer</button>
+            <button class="gbtn gbtn-red gbtn-sm" onclick="lockAdminSession()">🔒 Kunci</button>
+          </div>
+        ` : `
+          <p style="font-size:0.82rem;color:var(--ink-soft)">Khusus Pengembang / Administrator utama untuk kontrol penuh sistem &amp; pengumuman.</p>
+          <form style="display:flex;gap:6px" onsubmit="event.preventDefault();verifyAdminFromModal()">
+            <input class="input-journal" id="adminSecretInput" type="password" autocomplete="new-password"
+              placeholder="Masukkan Kode Developer…" style="padding:7px 10px;font-size:0.9rem;text-align:left">
+            <button class="gbtn gbtn-red gbtn-sm" type="submit">🔓 Masuk</button>
+          </form>
+          ${adminSession.err ? `<div style="color:#b91c1c;font-weight:700;font-size:0.8rem">${esc(adminSession.err)}</div>` : ''}
+        `}
+      </div>
       <button class="gbtn gbtn-gold gbtn-full" onclick="closeCreditModal()">Tutup</button>
     </div>`;
   m.addEventListener('click', e => { if (e.target === m) closeCreditModal(); });
   document.body.appendChild(m);
 }
 function closeCreditModal() { $('#credit-modal')?.remove(); }
+
+async function verifyAdminFromModal() {
+  const code = ($('#adminSecretInput')?.value || '').trim();
+  if (!code) {
+    adminSession.err = 'Masukkan Kode Developer dulu.';
+    return openCreditModal();
+  }
+  try {
+    const res = await mqApi.adminVerify(code);
+    if (res && res.ok) {
+      adminSession = { verified: true, code: code.toUpperCase(), err: '' };
+      audio.play('victory');
+      closeCreditModal();
+      openAdminDashboard();
+    } else {
+      adminSession.err = (res && res.error) || 'Kode Developer salah.';
+      audio.play('wrong');
+      openCreditModal();
+    }
+  } catch {
+    adminSession.err = 'Gagal memverifikasi kode.';
+    openCreditModal();
+  }
+}
+
+function lockAdminSession() {
+  adminSession = { verified: false, code: '', err: '' };
+  audio.play('click');
+  if (currentPage === 'admin') navigate(state.name ? 'lobby' : 'login');
+  else openCreditModal();
+}
 
 // Streamlined Navigation Bar: Back History + Improved Lobby Icon + Aligned Height Icons!
 function navBar() {
@@ -783,13 +976,16 @@ function navBar() {
         <span class="hud-plate">${state.avatarIcon} ${esc(state.name)} ${state.role === 'teacher' ? '· Guru' : `· ⭐ ${state.getTotalStars()}`}</span>
         ${state.role === 'teacher' && currentPage !== 'teacher'
           ? `<button class="gbtn gbtn-red gbtn-sm" onclick="audio.play('click');openTeacherDashboard()">👑 Ruang Guru</button>` : ''}
+        ${adminSession.verified && currentPage !== 'admin'
+          ? `<button class="gbtn gbtn-gold gbtn-sm" onclick="audio.play('click');openAdminDashboard()">🛠️ Developer</button>` : ''}
       </div>
 
       <div class="nav-right">
         <span class="hud-plate tnum">🪙 ${state.coins}</span>
+        <button class="gbtn gbtn-gold gbtn-icon" onclick="openCreditModal()" title="Info &amp; Developer" aria-label="Info &amp; Developer">ℹ️</button>
         <button class="gbtn gbtn-gold gbtn-icon" onclick="openHelpModal()" title="Panduan" aria-label="Panduan">❓</button>
         <button class="gbtn gbtn-gold gbtn-icon" onclick="toggleSound()" title="Suara &amp; Musik (M)" aria-label="Suara &amp; Musik">${audio.muted ? '🔇' : '🔊'}</button>
-        <button class="gbtn gbtn-red gbtn-sm" onclick="doLogout()" title="Keluar dari akun">🚪 Keluar</button>
+        ${state.name ? `<button class="gbtn gbtn-red gbtn-sm" onclick="doLogout()" title="Keluar dari akun">🚪 Keluar</button>` : ''}
       </div>
     </header>`;
 }
@@ -814,6 +1010,7 @@ function render() {
     case 'market': renderMarketSim(); break;
     case 'builder': renderQuizBuilder(); break;
     case 'globalchat': renderGlobalChatPage(); break;
+    case 'admin': renderAdminDashboard(); break;
     default: renderLogin();
   }
 }
@@ -844,10 +1041,12 @@ function renderLogin() {
 
         <div class="login-grid">
           <div class="explorer-showcase">
-            ${explorerImg('portrait-card')}
+            <canvas id="loginHeroCanvas" class="login-hero-cv" width="225" height="245" onclick="triggerLoginHeroHop()" title="Klik karakter untuk berinteraksi!"></canvas>
           </div>
 
-          <form class="panel" style="display:grid;gap:10px" autocomplete="off" onsubmit="event.preventDefault();submitAuth()">
+          <div style="display:grid;gap:8px;min-width:0">
+            ${renderSystemNoticesBanner()}
+            <form class="panel" style="display:grid;gap:10px" autocomplete="off" onsubmit="event.preventDefault();submitAuth()">
             <div class="auth-tabs">
               <button type="button" class="gbtn gbtn-sm ${!isReg ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setAuthField('mode','login')">🎒 Masuk Siswa</button>
               <button type="button" class="gbtn gbtn-sm ${isReg ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setAuthField('mode','register')">✨ Daftar Siswa</button>
@@ -894,6 +1093,7 @@ function renderLogin() {
               ${isReg ? '🧭 Daftar & Mulai!' : '⛵ Masuk Sekarang'}
             </button>
           </form>
+          </div>
         </div>
 
         <div class="panel tight" style="max-width:640px;width:100%;text-align:center;font-size:0.88rem;color:#5f4e3c">
@@ -901,6 +1101,7 @@ function renderLogin() {
         </div>
       </div>
     </div>`;
+  syncLoginHeroCanvas();
 }
 
 function setAuthField(field, val) {
@@ -1100,6 +1301,7 @@ function doLogout() {
     Object.assign(snakesPvp, { roomCode: '', openDuels: [], myDuel: null, lastRollSeq: 0, lastClashSeq: 0, lastTreasureSeq: 0, rewardedId: '', clashReplay: null, error: '' });
   }
   if (typeof pvpState !== 'undefined') { pvpState.myDuel = null; pvpState.openDuels = []; pvpState.roomCode = ''; }
+  adminSession = { verified: false, code: '', err: '' };
   state.clearSession();
   resetAuthForms();
   audio.play('click');
@@ -1185,51 +1387,61 @@ function renderLobby() {
   ];
 
   const petIcon = state.getPetIcon();
+  const isTeacher = state.role === 'teacher';
+  const entries = isTeacher ? state.getClassEntries() : [];
+  const activeEntry = isTeacher ? (entries.find(e => e.code === state.classCode) || entries[0]) : null;
+  const classLbl = activeEntry ? activeEntry.label : 'Kelas Utama';
+
   app().innerHTML = `
     <div class="wrap">
       ${navBar()}
       <input type="file" id="profilePhotoInput" accept="image/*" hidden onchange="handleProfilePhotoFile(this)">
+      ${renderSystemNoticesBanner()}
 
-      <div class="panel tight lobby-head">
-        <div class="lobby-user">
-          <div class="avatar-upload-box" onclick="triggerProfilePhotoUpload()" title="Klik untuk unggah foto profil">
-            ${explorerImg('portrait-medallion')}
-            <span class="avatar-cam-tag">📷</span>
-          </div>
-          <div style="min-width:0">
-            <h1 style="font-family:var(--f-display);font-size:clamp(1.45rem,3.4vw,2rem);line-height:1.15;color:#543211">
-              Selamat Datang, ${esc(state.name)}! ${petIcon ? `<span title="Pet Aktif">${petIcon}</span>` : ''}
-            </h1>
-            ${state.role === 'teacher' ? (() => {
-              const entries = state.getClassEntries();
-              const activeEntry = entries.find(e => e.code === state.classCode) || entries[0];
-              const lbl = activeEntry ? activeEntry.label : 'Kelas';
-              return `
-                <div class="meta-action-row">
-                  <span class="badge-pill">👑 Pengajar</span>
-                  <span class="class-code-pill tnum">🏫 ${esc(lbl)}: <b>${esc(state.classCode || '-')}</b></span>
-                  <button class="gbtn gbtn-gold gbtn-sm" style="--h:34px;--cap:11px;font-size:0.78rem" onclick="copyTeacherClassCode(this)">📋 Salin</button>
-                  <button class="gbtn gbtn-wood gbtn-sm" style="--h:34px;--cap:11px;font-size:0.78rem" onclick="openManageClassesModal()">🏫 Kelas (${entries.length})</button>
-                </div>`;
-            })() : `
-              <p class="heading-sub" style="font-size:0.94rem;color:var(--ink-soft)">
-                Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · ⭐ <b>${state.getTotalStars()}</b> · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>
-              </p>
-            `}
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-              <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="triggerProfilePhotoUpload()">📷 ${state.photoUrl ? 'Ganti Foto Profil' : 'Upload Foto Profil'}</button>
-              ${state.photoUrl ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="clearProfilePhoto()">🖼️ Reset Avatar</button>` : ''}
+      <div class="panel tight" style="display:grid;gap:10px;margin-bottom:12px">
+        <div class="guru-split-bar">
+          <div style="display:flex;align-items:center;gap:12px;min-width:0">
+            <div class="avatar-upload-box" onclick="triggerProfilePhotoUpload()" title="Klik untuk unggah foto profil">
+              ${explorerImg('portrait-medallion')}
+              <span class="avatar-cam-tag">📷</span>
+            </div>
+            <div style="min-width:0">
+              <h1 style="font-family:var(--f-display);font-size:clamp(1.4rem,3.2vw,1.9rem);line-height:1.15;color:#543211;margin:0">
+                Selamat Datang, ${esc(state.name)}! ${petIcon ? `<span title="Pet Aktif">${petIcon}</span>` : ''}
+              </h1>
+              <div style="font-size:0.88rem;color:var(--ink-soft);font-weight:600;margin-top:3px">
+                ${isTeacher
+                  ? `👑 Mode Pengajar · <b>${entries.length} Kelas Aktif</b>`
+                  : `Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · ⭐ <b>${state.getTotalStars()}</b> · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>`}
+              </div>
             </div>
           </div>
+
+          <div class="guru-toolbar-group">
+            ${isTeacher ? `
+              <span class="class-code-pill tnum">🏫 ${esc(classLbl)}: <b>${esc(state.classCode || '-')}</b></span>
+              <button class="gbtn gbtn-gold gbtn-sm" onclick="copyTeacherClassCode(this)">📋 Salin</button>
+              <button class="gbtn gbtn-wood gbtn-sm" onclick="openManageClassesModal()">🏫 Kelas (${entries.length})</button>
+            ` : `
+              <button class="gbtn gbtn-sm" onclick="openJoinClassModal()">🏫 ${state.classCode ? 'Ganti Kelas' : 'Gabung Kelas'}</button>
+            `}
+          </div>
         </div>
-        <div class="lobby-actions-right">
-          <button class="gbtn gbtn-gold gbtn-sm" onclick="audio.play('click');navigate('leaderboard')">🏆 Papan Peringkat</button>
-          <button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('rapor')">📓 Rapor &amp; Lencana</button>
-          <button class="gbtn gbtn-blue gbtn-sm" onclick="openGlobalChat()">💬 Chat Global</button>
-          ${state.role === 'teacher'
-            ? `<button class="gbtn gbtn-red gbtn-sm" onclick="openTeacherDashboard()">👑 Database Siswa</button>
-               <button class="gbtn gbtn-green gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>`
-            : `<button class="gbtn gbtn-sm" onclick="openJoinClassModal()">🏫 ${state.classCode ? 'Ganti Kelas' : 'Gabung Kelas'}</button>`}
+
+        <div class="guru-split-bar" style="background:#fff8eb;padding:8px 10px;border-radius:10px;border:1.5px solid #dec394">
+          <div class="guru-toolbar-group">
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="audio.play('click');navigate('leaderboard')">🏆 Papan Peringkat</button>
+            <button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('rapor')">📓 Rapor &amp; Lencana</button>
+            <button class="gbtn gbtn-blue gbtn-sm" onclick="openGlobalChat()">💬 Chat Global</button>
+            ${isTeacher ? `
+              <button class="gbtn gbtn-red gbtn-sm" onclick="openTeacherDashboard()">👑 Database Siswa</button>
+              <button class="gbtn gbtn-green gbtn-sm" onclick="openBuilderPage('create')">📝 Tambah Bank Soal</button>
+            ` : ''}
+          </div>
+          <div class="guru-toolbar-group">
+            <button class="gbtn gbtn-wood gbtn-sm" onclick="triggerProfilePhotoUpload()">📷 ${state.photoUrl ? 'Ganti Foto' : 'Upload Foto'}</button>
+            ${state.photoUrl ? `<button class="gbtn gbtn-red gbtn-sm" onclick="clearProfilePhoto()">🖼️ Reset</button>` : ''}
+          </div>
         </div>
       </div>
 
@@ -2107,13 +2319,15 @@ function renderHub() {
   app().innerHTML = `
     <div class="wrap">
       ${navBar()}
-      <div class="region-switcher">
-        <button class="gbtn gbtn-sm region-tab ${reg === 1 ? 'gbtn-gold' : 'gbtn-wood'}" onclick="selectRegion(1)">
-          🌊 Wilayah 1: Kepulauan Dasar (4 Pulau)
-        </button>
-        <button class="gbtn gbtn-sm region-tab ${reg === 2 ? 'gbtn-gold' : 'gbtn-wood'}" onclick="selectRegion(2)">
-          🧭 Wilayah 2: Kepulauan Lanjutan (5 Pulau)
-        </button>
+      <div class="panel tight" style="margin-bottom:12px">
+        <div class="region-switcher" style="margin:0">
+          <button class="gbtn gbtn-sm region-tab ${reg === 1 ? 'gbtn-gold' : 'gbtn-wood'}" onclick="selectRegion(1)">
+            🌊 Wilayah 1: Kepulauan Dasar (4 Pulau)
+          </button>
+          <button class="gbtn gbtn-sm region-tab ${reg === 2 ? 'gbtn-gold' : 'gbtn-wood'}" onclick="selectRegion(2)">
+            🧭 Wilayah 2: Kepulauan Lanjutan (5 Pulau)
+          </button>
+        </div>
       </div>
       <div class="hub-grid">
         <div class="sea-chart ${reg === 2 ? 'region-2' : ''}" aria-label="Peta Kepulauan Angka">
@@ -2208,7 +2422,13 @@ function renderLab() {
   app().innerHTML = `
     <div class="wrap">
       ${navBar()}
-      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">${tabsHtml}</div>
+      <div class="panel tight" style="margin-bottom:12px;display:grid;gap:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+          <b style="font-family:var(--f-display);color:#543211;font-size:1.05rem">📚 Pilih Materi &amp; Alat Peraga (9 Bab)</b>
+          <span style="font-size:0.82rem;color:var(--ink-soft);font-weight:700">Lab Dipelajari: ${state.labsVisited.length}/${islands.length}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">${tabsHtml}</div>
+      </div>
 
       <div class="lab-layout">
         <section class="panel">
@@ -3543,12 +3763,20 @@ async function refreshGlobalChat(showLoading = false) {
   }
 }
 
+let globalChatWarnMsg = '';
+
 async function sendGlobalChatMessage() {
   const inp = $('#globalChatInput');
-  const text = (inp?.value || globalChatInputVal || '').trim();
-  if (!text) return;
+  const rawText = (inp?.value || globalChatInputVal || '').trim();
+  if (!rawText) return;
   globalChatInputVal = '';
   if (inp) inp.value = '';
+  const filtered = typeof window.filterProfanityChat === 'function'
+    ? window.filterProfanityChat(rawText)
+    : { text: rawText, flagged: false };
+  globalChatWarnMsg = filtered.flagged
+    ? '⚠️ Pesanmu mengandung kata kurang pantas dan telah disensor otomatis! Gunakan bahasa yang sopan.'
+    : '';
   audio.play('click');
   try {
     const d = await mqApi.globalChatSend({
@@ -3557,24 +3785,28 @@ async function sendGlobalChatMessage() {
       avatar: state.avatar,
       photoUrl: state.photoUrl || '',
       classCode: state.classCode || '',
-      text
+      text: rawText,
+      flagged: filtered.flagged
     });
     if (d && d.ok) {
       globalChatMessages = d.messages || [];
-      audio.play('coin');
+      if (d.flagged) globalChatWarnMsg = '⚠️ Pesanmu mengandung kata kurang pantas dan telah disensor otomatis! Gunakan bahasa yang sopan.';
+      audio.play(d.flagged || filtered.flagged ? 'wrong' : 'coin');
       if (currentPage === 'globalchat') renderGlobalChatPage();
     }
   } catch {}
 }
 
 async function deleteGlobalChatMessage(msgId) {
-  if (state.role !== 'teacher' || !msgId) return;
+  const isAuthMod = state.role === 'teacher' || adminSession.verified;
+  if (!isAuthMod || !msgId) return;
   audio.play('click');
   try {
     const d = await mqApi.globalChatDelete({
       msgId,
-      requesterName: state.name,
-      requesterRole: state.role
+      requesterName: state.name || 'Developer',
+      requesterRole: state.role,
+      adminCode: adminSession.verified ? adminSession.code : ''
     });
     if (d && d.ok) {
       globalChatMessages = d.messages || [];
@@ -3585,25 +3817,27 @@ async function deleteGlobalChatMessage(msgId) {
 
 function renderGlobalChatPage() {
   const myKey = String(state.name || '').trim().toLowerCase();
-  const formatRankChip = msg => {
-    if (msg.role === 'teacher') return '<span class="gchat-rank-pill teacher">👑 Guru</span>';
+  const canModerate = state.role === 'teacher' || adminSession.verified;
+  const formatRankTag = msg => {
+    if (msg.role === 'teacher') return '<span class="gchat-rank-tag teacher">👑 Guru</span>';
     const r = Number(msg.rank || 0);
-    if (r === 1) return '<span class="gchat-rank-pill tnum">🥇 #1 Global</span>';
-    if (r === 2) return '<span class="gchat-rank-pill tnum">🥈 #2 Global</span>';
-    if (r === 3) return '<span class="gchat-rank-pill tnum">🥉 #3 Global</span>';
-    if (r > 0) return `<span class="gchat-rank-pill tnum">🌍 #${r}</span>`;
-    return '<span class="gchat-rank-pill">🌱 Baru</span>';
+    if (r === 1) return '<span class="gchat-rank-tag tnum">🥇 #1 Global</span>';
+    if (r === 2) return '<span class="gchat-rank-tag tnum">🥈 #2 Global</span>';
+    if (r === 3) return '<span class="gchat-rank-tag tnum">🥉 #3 Global</span>';
+    if (r > 0) return `<span class="gchat-rank-tag tnum">· #${r} Global</span>`;
+    return '<span class="gchat-rank-tag">· Penjelajah</span>';
   };
 
   app().innerHTML = `
     <div class="wrap">
       ${navBar()}
       <div class="panel" style="max-width:860px;margin:0 auto;display:grid;gap:12px">
+        ${renderSystemNoticesBanner()}
         <div class="guru-split-bar">
           <div>
             <h1 class="gh wood" style="font-size:clamp(1.45rem,3.4vw,1.9rem);margin:0">💬 Obrolan Global Kerajaan Angka</h1>
             <p class="heading-sub" style="font-size:0.86rem;color:var(--ink-soft);margin-top:4px">
-              Sapa &amp; berkenalan dengan penjelajah dari berbagai kelas! Peringkat global tampil otomatis di sebelah nama.
+              Sapa &amp; berkenalan dengan penjelajah dari berbagai kelas! Filter anti kata kasar aktif otomatis.
             </p>
           </div>
           <div class="guru-toolbar-group">
@@ -3626,13 +3860,14 @@ function renderGlobalChatPage() {
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
                           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                             <b style="color:#543211;font-size:0.94rem">${esc(m.name)}</b>
-                            ${formatRankChip(m)}
+                            ${formatRankTag(m)}
                             ${m.classCode ? `<span style="font-size:0.74rem;color:#0f5f7d;font-weight:700">[${esc(m.classCode)}]</span>` : ''}
+                            ${m.flagged ? '<span class="gchat-flag-tag">⚠️ Kata tidak pantas disensor</span>' : ''}
                           </div>
                           <div style="display:flex;align-items:center;gap:6px">
                             <small style="color:var(--ink-soft);font-size:0.74rem">${esc(m.time || '')}</small>
-                            ${state.role === 'teacher'
-                              ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:26px;--cap:8px;font-size:0.72rem" onclick="deleteGlobalChatMessage('${esc(m.id)}')">🗑️ Hapus</button>`
+                            ${canModerate
+                              ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:10px;font-size:0.74rem" onclick="deleteGlobalChatMessage('${esc(m.id)}')">🗑️ Hapus</button>`
                               : ''}
                           </div>
                         </div>
@@ -3643,11 +3878,13 @@ function renderGlobalChatPage() {
               : '<p style="text-align:center;color:var(--ink-soft);padding:24px">Belum ada obrolan global. Jadilah penjelajah pertama yang menyapa temanmu!</p>')}
         </div>
 
+        ${globalChatWarnMsg ? `<div style="padding:7px 10px;border-radius:8px;background:#fee2e2;border:1.5px solid #fca5a5;color:#b91c1c;font-size:0.82rem;font-weight:700">${esc(globalChatWarnMsg)}</div>` : ''}
+
         <form style="display:flex;gap:8px;align-items:center" onsubmit="event.preventDefault();sendGlobalChatMessage()">
           <input class="input-journal" id="globalChatInput" maxlength="180" autocomplete="off"
             value="${esc(globalChatInputVal)}"
             oninput="globalChatInputVal=this.value"
-            placeholder="Tulis sapaan atau kenalan dengan teman di sini…"
+            placeholder="Tulis sapaan sopan dengan teman di sini…"
             style="text-align:left;padding:9px 12px;font-size:0.96rem">
           <button class="gbtn gbtn-green gbtn-sm" type="submit">📤 Kirim</button>
         </form>
@@ -3656,6 +3893,433 @@ function renderGlobalChatPage() {
 
   const box = $('#globalChatLog');
   if (box) box.scrollTop = box.scrollHeight;
+}
+
+// ── PAGE: Developer & Admin Control Panel ────────────────────────
+let adminTab = 'notices'; // 'notices' | 'users' | 'moderation' | 'tools'
+let adminOverviewData = { users: [], rooms: [], quizzes: [], notices: [], snakesDuels: [], globalChat: [] };
+let adminLoading = false;
+let adminUserFilter = 'all'; // 'all' | 'teacher' | 'student'
+let adminUserSearch = '';
+let adminConfirmDeleteKey = '';
+let adminNoticeDraft = { category: 'update', title: '', text: '' };
+let adminStatusMsg = '';
+
+async function openAdminDashboard(tab = '') {
+  if (!adminSession.verified) return openCreditModal();
+  if (tab) adminTab = tab;
+  adminConfirmDeleteKey = '';
+  navigate('admin');
+  await refreshAdminOverview();
+}
+
+async function refreshAdminOverview() {
+  if (!adminSession.verified) return;
+  adminLoading = true;
+  if (currentPage === 'admin') renderAdminDashboard();
+  try {
+    const d = await mqApi.adminGetOverview(adminSession.code);
+    if (d && d.ok) {
+      adminOverviewData = d;
+      systemNoticesCache = (d.notices || []).filter(n => n.active);
+    }
+  } catch {}
+  adminLoading = false;
+  if (currentPage === 'admin') renderAdminDashboard();
+}
+
+async function adminPublishNotice() {
+  const title = ($('#admNoticeTitle')?.value || adminNoticeDraft.title || '').trim();
+  const text = ($('#admNoticeText')?.value || adminNoticeDraft.text || '').trim();
+  const category = $('#admNoticeCat')?.value || adminNoticeDraft.category || 'info';
+  if (!title && !text) { adminStatusMsg = '⚠️ Isi judul & isi pengumuman dulu.'; return renderAdminDashboard(); }
+  audio.play('click');
+  try {
+    const r = await mqApi.adminSaveNotice({ category, title, text, active: true, adminCode: adminSession.code });
+    if (r && r.ok) {
+      adminNoticeDraft = { category, title: '', text: '' };
+      adminStatusMsg = '✅ Pengumuman / Larangan berhasil diterbitkan ke semua pengguna!';
+      audio.play('coin');
+      await refreshAdminOverview();
+    }
+  } catch {}
+}
+
+async function adminToggleNotice(nid, nextActive) {
+  const found = (adminOverviewData.notices || []).find(n => n.id === nid);
+  if (!found) return;
+  audio.play('click');
+  await mqApi.adminSaveNotice({ ...found, active: nextActive, adminCode: adminSession.code }).catch(() => {});
+  await refreshAdminOverview();
+}
+
+async function adminRemoveNotice(nid) {
+  audio.play('click');
+  await mqApi.adminDeleteNotice({ noticeId: nid, adminCode: adminSession.code }).catch(() => {});
+  adminStatusMsg = '🗑️ Pengumuman dihapus.';
+  await refreshAdminOverview();
+}
+
+async function adminRemoveUser(key, confirm = false) {
+  if (!confirm) {
+    adminConfirmDeleteKey = key;
+    audio.play('click');
+    return renderAdminDashboard();
+  }
+  audio.play('click');
+  const r = await mqApi.adminDeleteUser({ targetKey: key, adminCode: adminSession.code }).catch(() => null);
+  adminConfirmDeleteKey = '';
+  if (r && r.ok) {
+    adminStatusMsg = `🗑️ Akun "${key}" berhasil dihapus oleh Developer.`;
+    await refreshAdminOverview();
+  }
+}
+
+async function adminGiftCoins(key, delta) {
+  audio.play('coin');
+  await mqApi.adminUpdateUser({ targetKey: key, coinsDelta: delta, adminCode: adminSession.code }).catch(() => {});
+  adminStatusMsg = `🪙 Berhasil menambahkan +${delta} koin untuk "${key}".`;
+  await refreshAdminOverview();
+}
+
+async function adminToggleRole(key, nextRole) {
+  audio.play('click');
+  await mqApi.adminUpdateUser({ targetKey: key, role: nextRole, adminCode: adminSession.code }).catch(() => {});
+  adminStatusMsg = `✅ Peran "${key}" diubah menjadi ${nextRole === 'teacher' ? 'Guru' : 'Siswa'}.`;
+  await refreshAdminOverview();
+}
+
+async function adminChangeUserClass(key) {
+  const cur = (adminOverviewData.users || []).find(u => u.usernameKey === key);
+  const inp = $(`#admCls_${CSS.escape(key)}`)?.value ?? cur?.classCode ?? '';
+  audio.play('click');
+  await mqApi.adminUpdateUser({ targetKey: key, classCode: inp, adminCode: adminSession.code }).catch(() => {});
+  adminStatusMsg = `🏫 Kelas "${key}" diperbarui menjadi ${inp || 'Mandiri'}.`;
+  await refreshAdminOverview();
+}
+
+function adminInspectUser(key) {
+  const u = (adminOverviewData.users || []).find(x => x.usernameKey === key);
+  if (!u) return;
+  teacherStudentsCache = (adminOverviewData.users || []).filter(x => x.usernameKey === key);
+  openStudentDetailModal(key);
+}
+
+async function adminDeleteChatMsg(id) {
+  audio.play('click');
+  await mqApi.globalChatDelete({ msgId: id, requesterName: 'Developer', requesterRole: 'teacher', adminCode: adminSession.code }).catch(() => {});
+  await refreshAdminOverview();
+}
+
+async function adminWipeAllChat() {
+  audio.play('click');
+  await mqApi.adminClearGlobalChat(adminSession.code).catch(() => {});
+  adminStatusMsg = '🧹 Seluruh riwayat Chat Global telah dibersihkan.';
+  await refreshAdminOverview();
+}
+
+async function adminRemoveRoom(rc) {
+  audio.play('click');
+  await mqApi.adminDeleteRoom({ roomCode: rc, adminCode: adminSession.code }).catch(() => {});
+  adminStatusMsg = `🗑️ Room Open World "${rc}" dihapus.`;
+  await refreshAdminOverview();
+}
+
+async function adminRemoveQuiz(qc) {
+  audio.play('click');
+  await mqApi.adminDeleteQuiz({ quizCode: qc, adminCode: adminSession.code }).catch(() => {});
+  adminStatusMsg = `🗑️ Kuis kustom "${qc}" dihapus.`;
+  await refreshAdminOverview();
+}
+
+async function adminRemoveSnakes(did) {
+  audio.play('click');
+  await mqApi.adminDeleteSnakes({ duelId: did, adminCode: adminSession.code }).catch(() => {});
+  adminStatusMsg = `🗑️ Meja Ular Tangga "${did}" ditutup.`;
+  await refreshAdminOverview();
+}
+
+function adminJumpFeature(targetPage, extraAction = '') {
+  if (!state.name) {
+    state.applyProgress(Object.assign(state.defaults(), {
+      name: 'DevAdmin', role: 'teacher', classCode: 'DEV-01',
+      classCodes: [{ code: 'DEV-01', label: 'Ruang Uji Developer' }],
+      coins: 500
+    }));
+  }
+  audio.play('click');
+  if (extraAction === 'builder') return openBuilderPage('create');
+  if (extraAction === 'teacher') return openTeacherDashboard();
+  if (extraAction === 'chat') return openGlobalChat();
+  if (extraAction === 'video') return playOpening3D(null, true);
+  navigate(targetPage);
+}
+
+function adminDevSandboxBoost(kind) {
+  if (!state.name) {
+    state.applyProgress(Object.assign(state.defaults(), { name: 'DevAdmin', role: 'teacher', classCode: 'DEV-01' }));
+  }
+  if (kind === 'coins') {
+    state.addCoins(1000);
+    adminStatusMsg = '🎁 +1000 Koin ditambahkan ke sesi uji aktif.';
+    audio.play('coin');
+  } else if (kind === 'unlock') {
+    islands.forEach(isl => {
+      state.markLabVisited(isl.id);
+      for (let st = 1; st <= 5; st++) state.setStageStars(isl.id, st, 3);
+    });
+    badgeDefs.forEach(b => state.unlockBadge(b.id));
+    adminStatusMsg = '⭐ Seluruh 9 Lab, 45 Stage & Lencana dibuka pada sesi aktif!';
+    audio.play('victory');
+  } else if (kind === 'export') {
+    const blob = new Blob([JSON.stringify(adminOverviewData, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `mathquest_dev_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    adminStatusMsg = '📥 Backup JSON seluruh database diunduh!';
+    audio.play('coin');
+  }
+  renderAdminDashboard();
+}
+
+function renderAdminDashboard() {
+  if (!adminSession.verified) { navigate(state.name ? 'lobby' : 'login'); return; }
+  const d = adminOverviewData || {};
+  const users = d.users || [];
+  const teachersCount = users.filter(u => u.role === 'teacher').length;
+  const studentsCount = users.filter(u => u.role !== 'teacher').length;
+  const flaggedChatCount = (d.globalChat || []).filter(m => m.flagged).length;
+
+  const filteredUsers = users.filter(u => {
+    if (adminUserFilter === 'teacher' && u.role !== 'teacher') return false;
+    if (adminUserFilter === 'student' && u.role === 'teacher') return false;
+    if (adminUserSearch) {
+      const q = adminUserSearch.toLowerCase();
+      if (!String(u.name || '').toLowerCase().includes(q) && !String(u.classCode || '').toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+
+  let tabBody = '';
+  if (adminTab === 'notices') {
+    const notices = d.notices || [];
+    tabBody = `
+      <div class="panel" style="display:grid;gap:12px">
+        <h2 style="font-family:var(--f-display);color:#543211;font-size:1.35rem">📢 Terbitkan Update, Larangan &amp; Info Sistem</h2>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">
+          <select class="input-journal" id="admNoticeCat" onchange="adminNoticeDraft.category=this.value" style="text-align:left;font-size:0.9rem;padding:8px 10px">
+            <option value="update" ${adminNoticeDraft.category === 'update' ? 'selected' : ''}>🆕 Pembaruan / Update</option>
+            <option value="ban" ${adminNoticeDraft.category === 'ban' ? 'selected' : ''}>⛔ Larangan / Tata Tertib</option>
+            <option value="info" ${adminNoticeDraft.category === 'info' ? 'selected' : ''}>📢 Pengumuman Umum</option>
+            <option value="maint" ${adminNoticeDraft.category === 'maint' ? 'selected' : ''}>🛠️ Info Pemeliharaan</option>
+          </select>
+          <input class="input-journal" id="admNoticeTitle" maxlength="80" value="${esc(adminNoticeDraft.title)}"
+            oninput="adminNoticeDraft.title=this.value" placeholder="Judul (mis. Larangan Kata Kasar / Update v38)"
+            style="text-align:left;font-size:0.92rem;padding:8px 10px">
+        </div>
+        <textarea class="input-journal" id="admNoticeText" rows="2" maxlength="300"
+          oninput="adminNoticeDraft.text=this.value"
+          placeholder="Isi pengumuman, larangan, atau changelog yang tampil di layar Login, Lobby & Chat Global…"
+          style="text-align:left;font-size:0.92rem;padding:8px 10px">${esc(adminNoticeDraft.text)}</textarea>
+        <div>
+          <button class="gbtn gbtn-green gbtn-sm" onclick="adminPublishNotice()">🚀 Terbitkan Sekarang</button>
+        </div>
+      </div>
+
+      <div class="panel" style="display:grid;gap:10px">
+        <b style="color:#543211">📋 Daftar Pengumuman &amp; Larangan Aktif (${notices.length})</b>
+        ${notices.map(n => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:10px;background:#fffdf7;border:2px solid ${n.active ? '#d4b483' : '#cbd5e1'};opacity:${n.active ? 1 : 0.6}">
+            <div style="flex:1;min-width:220px">
+              <b>[${esc(n.category.toUpperCase())}] ${esc(n.title)}</b>
+              <div style="font-size:0.86rem;color:var(--ink-soft)">${esc(n.text)}</div>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button class="gbtn gbtn-sm ${n.active ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminToggleNotice('${esc(n.id)}',${!n.active})">${n.active ? '✅ Aktif' : '⏸️ Nonaktif'}</button>
+              <button class="gbtn gbtn-red gbtn-sm" onclick="adminRemoveNotice('${esc(n.id)}')">🗑️ Hapus</button>
+            </div>
+          </div>`).join('') || '<p style="color:var(--ink-soft)">Belum ada pengumuman sistem. Buat di atas agar tampil untuk semua siswa &amp; guru.</p>'}
+      </div>`;
+  } else if (adminTab === 'users') {
+    tabBody = `
+      <div class="panel" style="display:grid;gap:12px">
+        <div class="guru-split-bar">
+          <div class="guru-toolbar-group">
+            <button class="gbtn gbtn-sm ${adminUserFilter === 'all' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminUserFilter='all';renderAdminDashboard()">👥 Semua (${users.length})</button>
+            <button class="gbtn gbtn-sm ${adminUserFilter === 'teacher' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminUserFilter='teacher';renderAdminDashboard()">👑 Guru (${teachersCount})</button>
+            <button class="gbtn gbtn-sm ${adminUserFilter === 'student' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminUserFilter='student';renderAdminDashboard()">🎒 Siswa (${studentsCount})</button>
+          </div>
+          <input class="input-journal" style="max-width:260px;padding:7px 10px;font-size:0.88rem;text-align:left"
+            value="${esc(adminUserSearch)}" oninput="adminUserSearch=this.value;renderAdminDashboard()"
+            placeholder="🔍 Cari nama / kode kelas…">
+        </div>
+
+        <div class="teacher-table-wrap">
+          <table class="teacher-table">
+            <thead>
+              <tr><th>Akun</th><th>Peran</th><th>Kelas</th><th>Status</th><th>Koin &amp; Bintang</th><th>Aksi Developer</th></tr>
+            </thead>
+            <tbody>
+              ${filteredUsers.map(u => {
+                const p = u.progress || {};
+                const stars = Object.values(p.islandStars || {}).reduce((a, o) => a + Object.values(o || {}).reduce((x, y) => x + y, 0), 0);
+                const isTeacher = u.role === 'teacher';
+                const confirming = adminConfirmDeleteKey === u.usernameKey;
+                return `
+                  <tr>
+                    <td>
+                      <div style="display:flex;align-items:center;gap:8px">
+                        <img src="${portraitSrcOf(p.photoUrl)}" alt="${esc(u.name)}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;border:2px solid #d99b38;flex:none">
+                        <div><b>${esc(u.name)}</b><div style="font-size:0.74rem;color:var(--ink-soft)">${esc(u.lastActivity || '-')}</div></div>
+                      </div>
+                    </td>
+                    <td><b>${isTeacher ? '👑 Guru' : '🎒 Siswa'}</b></td>
+                    <td>
+                      <div style="display:flex;gap:4px;align-items:center">
+                        <input class="input-journal" id="admCls_${esc(u.usernameKey)}" value="${esc(u.classCode)}" maxlength="12"
+                          style="width:92px;padding:4px 6px;font-size:0.78rem;text-transform:uppercase">
+                        <button class="gbtn gbtn-wood gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminChangeUserClass('${esc(u.usernameKey)}')">💾</button>
+                      </div>
+                    </td>
+                    <td>${u.online ? '<span style="color:#15803d;font-weight:700">🟢 Online</span>' : '<span style="color:#64748b">⚪ Offline</span>'}</td>
+                    <td class="tnum">🪙 ${p.coins || 0} · ⭐ ${stars}</td>
+                    <td>
+                      <div style="display:flex;gap:5px;flex-wrap:wrap">
+                        <button class="gbtn gbtn-blue gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminInspectUser('${esc(u.usernameKey)}')">🔍 Detail</button>
+                        <button class="gbtn gbtn-gold gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminGiftCoins('${esc(u.usernameKey)}',100)">+100🪙</button>
+                        <button class="gbtn gbtn-wood gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminToggleRole('${esc(u.usernameKey)}','${isTeacher ? 'student' : 'teacher'}')">${isTeacher ? '→Siswa' : '→Guru'}</button>
+                        ${confirming
+                          ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveUser('${esc(u.usernameKey)}',true)">⚠️ Yakin</button>
+                             <button class="gbtn gbtn-wood gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminConfirmDeleteKey='';renderAdminDashboard()">Batal</button>`
+                          : `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveUser('${esc(u.usernameKey)}')">🗑️ Hapus</button>`}
+                      </div>
+                    </td>
+                  </tr>`;
+              }).join('') || '<tr><td colspan="6" style="text-align:center;padding:16px">Tidak ada akun cocok dengan filter.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  } else if (adminTab === 'moderation') {
+    const gc = d.globalChat || [];
+    const rms = d.rooms || [];
+    const qzs = d.quizzes || [];
+    const sds = d.snakesDuels || [];
+    tabBody = `
+      <div class="panel" style="display:grid;gap:10px">
+        <div class="guru-split-bar">
+          <b style="color:#543211">💬 Moderasi Global Chat (${gc.length} pesan · ${flaggedChatCount} terdeteksi sensor)</b>
+          <button class="gbtn gbtn-red gbtn-sm" onclick="adminWipeAllChat()">🧹 Kosongkan Chat Global</button>
+        </div>
+        <div class="global-chat-log" style="max-height:240px">
+          ${gc.map(m => `
+            <div class="gchat-item ${m.flagged ? 'teacher' : ''}">
+              <div style="flex:1">
+                <b>${m.role === 'teacher' ? '👑 ' : ''}${esc(m.name)}</b> <small>(${esc(m.time)})</small>
+                ${m.flagged ? '<span class="gchat-flag-tag">⚠️ Terdeteksi kata tidak pantas</span>' : ''}
+                <div>${esc(m.text)}</div>
+              </div>
+              <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminDeleteChatMsg('${esc(m.id)}')">🗑️</button>
+            </div>`).join('') || '<p style="color:var(--ink-soft)">Chat global kosong.</p>'}
+        </div>
+      </div>
+
+      <div class="panel" style="display:grid;gap:10px">
+        <b style="color:#543211">🌍 Open World Rooms (${rms.length}) &amp; Meja Ular Tangga (${sds.length})</b>
+        ${rms.map(r => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:8px;background:#fffdf7;border:1.5px solid #dec394">
+            <span><b>Room ${esc(r.roomCode)}</b> · Host: ${esc(r.hostName)} · Siswa: ${r.studentCount}/${r.maxCapacity}</span>
+            <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveRoom('${esc(r.roomCode)}')">🗑️ Hapus Room</button>
+          </div>`).join('') || '<p style="font-size:0.85rem;color:var(--ink-soft)">Tidak ada room Open World aktif.</p>'}
+        ${sds.map(s => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:8px;background:#fef3c7;border:1.5px solid #f59e0b">
+            <span>🎲 Meja Ular Tangga <b>${esc(s.roomCode)}</b> (${esc(s.p1Name)} vs ${esc(s.p2Name || 'Menunggu')})</span>
+            <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveSnakes('${esc(s.id)}')">🗑️ Tutup</button>
+          </div>`).join('')}
+      </div>
+
+      <div class="panel" style="display:grid;gap:10px">
+        <b style="color:#543211">📝 Semua Bank Soal &amp; Kuis Kustom (${qzs.length})</b>
+        ${qzs.map(q => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:#fffdf7;border:1.5px solid #dec394">
+            <span><b>${esc(q.title)}</b> (${esc(q.quizCode)}) · Oleh ${esc(q.authorName)} · ${(q.questions || []).length} soal</span>
+            <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveQuiz('${esc(q.quizCode)}')">🗑️ Hapus</button>
+          </div>`).join('') || '<p style="font-size:0.85rem;color:var(--ink-soft)">Belum ada kuis kustom.</p>'}
+      </div>`;
+  } else {
+    tabBody = `
+      <div class="panel" style="display:grid;gap:12px">
+        <h2 style="font-family:var(--f-display);color:#543211;font-size:1.35rem">🧪 Akses Cepat Semua Fitur &amp; Alat Uji Developer</h2>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px">
+          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('lobby')">🏠 Lobby Utama</button>
+          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('hub')">🗺️ Peta 9 Pulau</button>
+          <button class="gbtn gbtn-blue gbtn-sm" onclick="adminJumpFeature('lab')">🔬 9 Lab Peraga</button>
+          <button class="gbtn gbtn-green gbtn-sm" onclick="adminJumpFeature('snakes')">🎲 Ular Tangga 100</button>
+          <button class="gbtn gbtn-red gbtn-sm" onclick="adminJumpFeature('duel')">⚔️ Arena Duel 1v1</button>
+          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('town')">🌍 Open World Plaza</button>
+          <button class="gbtn gbtn-wood gbtn-sm" onclick="adminJumpFeature('shop')">🎒 Toko Perlengkapan</button>
+          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('rapor')">📓 Rapor &amp; Sertifikat</button>
+          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('leaderboard')">🏆 Papan Peringkat</button>
+          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('escape')">🔐 Escape Room</button>
+          <button class="gbtn gbtn-green gbtn-sm" onclick="adminJumpFeature('market')">⚖️ Simulasi Kasir</button>
+          <button class="gbtn gbtn-blue gbtn-sm" onclick="adminJumpFeature('','builder')">📝 Pembuat Kuis</button>
+          <button class="gbtn gbtn-red gbtn-sm" onclick="adminJumpFeature('','teacher')">👑 Ruang Guru</button>
+          <button class="gbtn gbtn-blue gbtn-sm" onclick="adminJumpFeature('','chat')">💬 Chat Global</button>
+          <button class="gbtn gbtn-green gbtn-sm" onclick="adminJumpFeature('','video')">🎬 Video Opening 3D</button>
+        </div>
+        <div style="border-top:2px solid #dec394;padding-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminDevSandboxBoost('coins')">🎁 +1000 Koin Sesi Uji</button>
+          <button class="gbtn gbtn-green gbtn-sm" onclick="adminDevSandboxBoost('unlock')">⭐ Buka Semua 45 Stage &amp; Lab</button>
+          <button class="gbtn gbtn-blue gbtn-sm" onclick="adminDevSandboxBoost('export')">📥 Ekspor Backup DB JSON</button>
+        </div>
+      </div>`;
+  }
+
+  app().innerHTML = `
+    <div class="wrap">
+      ${state.name ? navBar() : `
+        <header class="nav-shell">
+          <div class="nav-left">
+            <button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('login')">🏠 Kembali ke Login</button>
+            <span class="hud-plate">🛠️ Mode Developer</span>
+          </div>
+          <div class="nav-right">
+            <button class="gbtn gbtn-gold gbtn-icon" onclick="toggleSound()">${audio.muted ? '🔇' : '🔊'}</button>
+            <button class="gbtn gbtn-red gbtn-sm" onclick="lockAdminSession()">🔒 Kunci Admin</button>
+          </div>
+        </header>`}
+      <div style="display:grid;gap:12px">
+        <div class="panel" style="display:grid;gap:12px">
+          <div class="guru-split-bar">
+            <div>
+              <h1 class="gh wood" style="font-size:clamp(1.45rem,3.4vw,1.9rem);margin:0">🛠️ Pusat Kontrol Developer &amp; Administrator</h1>
+              <p class="heading-sub" style="font-size:0.86rem;color:var(--ink-soft);margin-top:4px">
+                Akses penuh seluruh sistem: kelola akun Guru &amp; Siswa, terbitkan Update/Larangan, moderasi Chat &amp; Room, dan kontrol semua fitur.
+              </p>
+            </div>
+            <div class="guru-toolbar-group">
+              <button class="gbtn gbtn-green gbtn-sm" onclick="refreshAdminOverview()">🔄 Segarkan</button>
+              <button class="gbtn gbtn-red gbtn-sm" onclick="lockAdminSession()">🔒 Kunci Panel</button>
+            </div>
+          </div>
+
+          <div class="guru-split-bar" style="background:#fff8eb;padding:8px 10px;border-radius:10px;border:1.5px solid #dec394">
+            <div class="guru-toolbar-group">
+              <button class="gbtn gbtn-sm ${adminTab === 'notices' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='notices';adminStatusMsg='';renderAdminDashboard()">📢 Update &amp; Larangan (${(d.notices || []).length})</button>
+              <button class="gbtn gbtn-sm ${adminTab === 'users' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='users';adminStatusMsg='';renderAdminDashboard()">👥 Akun Guru &amp; Siswa (${users.length})</button>
+              <button class="gbtn gbtn-sm ${adminTab === 'moderation' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='moderation';adminStatusMsg='';renderAdminDashboard()">💬 Moderasi &amp; Room</button>
+              <button class="gbtn gbtn-sm ${adminTab === 'tools' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='tools';adminStatusMsg='';renderAdminDashboard()">🧪 Semua Menu &amp; Tools</button>
+            </div>
+            <span class="badge-pill tnum">👑 ${teachersCount} Guru · 🎒 ${studentsCount} Siswa</span>
+          </div>
+
+          ${adminStatusMsg ? `<div style="padding:8px 12px;border-radius:9px;background:#ecfdf5;border:1.5px solid #16a34a;color:#14532d;font-weight:700;font-size:0.86rem">${esc(adminStatusMsg)}</div>` : ''}
+          ${adminLoading ? '<p style="text-align:center;color:var(--ink-soft)">Memuat seluruh data sistem…</p>' : ''}
+        </div>
+        ${tabBody}
+      </div>
+    </div>`;
 }
 
 // ── PAGE: Rapor & Sertifikat / Cetak PDF ──────────────────────────
@@ -3960,6 +4624,7 @@ function runPreloader() {
 document.addEventListener('DOMContentLoaded', () => {
   // Setiap kali web di-refresh, bersihkan sesi lokal & semua input agar selalu mulai ulang dari layar login bersih.
   resetAuthForms();
+  adminSession = { verified: false, code: '', err: '' };
   if (typeof snakesPvp !== 'undefined') {
     Object.assign(snakesPvp, { roomCode: '', openDuels: [], myDuel: null, lastRollSeq: 0, lastClashSeq: 0, lastTreasureSeq: 0, rewardedId: '', clashReplay: null, error: '' });
   }
@@ -3967,6 +4632,7 @@ document.addEventListener('DOMContentLoaded', () => {
   createParticles();
   audio.tryStartBgm('adventure');
   if (typeof refreshClassBank === 'function') refreshClassBank();
+  refreshSystemNotices(true);
   runPreloader();
   startPresenceLoop();
   navigate('login');

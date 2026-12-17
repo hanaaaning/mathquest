@@ -984,3 +984,36 @@ window.generateQuestion = function (islandId, level) {
   if (q && !q.topic) q.topic = islandId;
   return q;
 };
+
+// Shared Profanity / Inappropriate Chat Filter (Global Chat & Room Chat)
+window.filterProfanityChat = function (rawText) {
+  const src = String(rawText || '');
+  const badWords = [
+    'anjing', 'anjir', 'anjrit', 'anjay', 'asu', 'babi', 'bacot', 'bajingan',
+    'bangsat', 'bego', 'bejad', 'bodoh', 'blok', 'brengsek', 'cuk', 'jancok', 'jancuk', 'dancok',
+    'geblek', 'goblok', 'idiot', 'jablay', 'kampret', 'keparat', 'kontol', 'kntl', 'kunyuk', 'lonte',
+    'memek', 'mmk', 'monyet', 'ngentot', 'ngentd', 'pantek', 'peler', 'perek',
+    'sialan', 'sundal', 'tai', 'tolol', 'fk', 'fuck', 'shit', 'bitch', 'asshole', 'bastard'
+  ];
+  const badSet = new Set(badWords);
+  const deLeet = tok => tok.toLowerCase()
+    .replace(/0/g, 'o').replace(/1/g, 'i').replace(/3/g, 'e')
+    .replace(/4/g, 'a').replace(/@/g, 'a').replace(/5/g, 's')
+    .replace(/\$/g, 's').replace(/7/g, 't').replace(/[^a-z]/g, '');
+
+  let flagged = false;
+  const matches = [];
+  const cleaned = src.split(/(\s+)/).map(part => {
+    if (/^\s+$/.test(part)) return part;
+    const norm = deLeet(part);
+    const collapse = norm.replace(/(.)\1+/g, '$1');
+    if (norm && (badSet.has(norm) || badSet.has(collapse))) {
+      flagged = true;
+      matches.push(norm);
+      return part.length > 1 ? part[0] + '*'.repeat(Math.min(6, part.length - 1)) : '***';
+    }
+    return part;
+  }).join('');
+
+  return { text: cleaned, flagged, matches };
+};

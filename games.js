@@ -2663,10 +2663,11 @@ function renderTownShell() {
           <ul class="ow-chat-log" id="owChatLog" aria-live="polite"></ul>
 
           <form style="display:flex;gap:6px" onsubmit="event.preventDefault();sendWorldChat()">
-            <input class="input-journal" id="owChatInput" maxlength="100" placeholder="Kirim pesan ke teman…"
+            <input class="input-journal" id="owChatInput" maxlength="100" autocomplete="off" placeholder="Kirim pesan ke teman…"
               style="padding:8px 10px;font-size:0.92rem;text-align:left">
             <button class="gbtn gbtn-gold gbtn-sm" type="submit">Kirim</button>
           </form>
+          <div id="owChatWarn" style="display:none;color:#b91c1c;background:#fee2e2;border:1.5px solid #fca5a5;border-radius:8px;padding:6px 8px;font-size:0.78rem;font-weight:700"></div>
 
           ${isTeacher ? `
             <div style="border-top:2px solid #dec394;padding-top:10px;display:grid;gap:8px;background:rgba(255,250,235,0.6);padding:10px;border-radius:10px">
@@ -2824,10 +2825,15 @@ function updateOpenWorldDOM() {
 
   const chatLog = $('#owChatLog');
   if (chatLog) {
+    const canDel = state.role === 'teacher' || (typeof adminSession !== 'undefined' && adminSession.verified);
     chatLog.innerHTML = worldState.chat.map(c => `
-      <li>
-        <b style="color:${c.role === 'teacher' ? '#b91c1c' : '#0f5f7d'}">${c.role === 'teacher' ? '👑 ' : ''}${esc(c.sender)}</b>
-        <small style="color:#64748b">[${esc(c.time)}]</small>: ${esc(c.text)}
+      <li style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px">
+        <span style="flex:1;min-width:0">
+          <b style="color:${c.role === 'teacher' ? '#b91c1c' : '#0f5f7d'}">${c.role === 'teacher' ? '👑 ' : ''}${esc(c.sender)}</b>
+          <small style="color:#64748b">[${esc(c.time)}]</small>: ${esc(c.text)}
+          ${c.flagged ? '<span class="gchat-flag-tag">⚠️ Disensor</span>' : ''}
+        </span>
+        ${canDel ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:24px;--cap:8px;font-size:0.7rem;padding:2px 2px 3px" onclick="deleteWorldChatMsg('${esc(String(c.id || ''))}')">🗑️</button>` : ''}
       </li>`).join('') || '<li style="color:var(--ink-soft)">Belum ada pesan. Sapa temanmu sambil menunggu!</li>';
     chatLog.scrollTop = chatLog.scrollHeight;
   }
@@ -3619,13 +3625,26 @@ async function sendWorldEmote(emote) {
 
 async function sendWorldChat() {
   const inp = $('#owChatInput');
-  const text = (inp?.value || '').trim();
-  if (!text) return;
+  const raw = (inp?.value || '').trim();
+  if (!raw) return;
   inp.value = '';
   audio.play('click');
+  const filtered = typeof window.filterProfanityChat === 'function'
+    ? window.filterProfanityChat(raw)
+    : { text: raw, flagged: false };
+  const text = filtered.text;
+  const warnBox = $('#owChatWarn');
+  if (warnBox) {
+    if (filtered.flagged) {
+      warnBox.style.display = 'block';
+      warnBox.textContent = '⚠️ Pesan terdeteksi kata tidak pantas & disensor otomatis! Gunakan bahasa sopan.';
+    } else {
+      warnBox.style.display = 'none';
+    }
+  }
 
   if (worldState.offlineMode) {
-    const entry = { id: Date.now(), sender: state.name, role: state.role, text, time: new Date().toTimeString().slice(0, 5) };
+    const entry = { id: Date.now(), sender: state.name, role: state.role, text, flagged: !!filtered.flagged, time: new Date().toTimeString().slice(0, 5) };
     worldState.chat.push(entry);
     const myKey = state.name.toLowerCase();
     if (owActors[myKey]) {
@@ -3637,7 +3656,32 @@ async function sendWorldChat() {
     return;
   }
   try {
-    const data = await mqApi.worldChat({ roomCode: worldState.roomCode, name: state.name, role: state.role, text });
+    const data = await mqApi.worldChat({ roomCode: worldState.roomCode, name: state.name, role: state.role, text: raw });
+    if (data && data.ok) {
+      if (data.flagged && warnBox) {
+        warnBox.style.display = 'block';
+        warnBox.textContent = '⚠️ Pesan terdeteksi kata tidak pantas & disensor otomatis! Gunakan bahasa sopan.';
+      }
+      applyWorldSnapshot(data, false);
+      updateOpenWorldDOM();
+    }
+  } catch {}
+}
+
+async function deleteWorldChatMsg(msgId) {
+  if (!msgId) return;
+  audio.play('click');
+  if (worldState.offlineMode) {
+    worldState.chat = worldState.chat.filter(c => String(c.id || '') !== String(msgId));
+    updateOpenWorldDOM();
+    return;
+  }
+  try {
+    const adminCode = (typeof adminSession !== 'undefined' && adminSession.verified) ? adminSession.code : '';
+    const data = await mqApi.worldDeleteChat({
+      roomCode: worldState.roomCode, msgId,
+      requesterName: state.name, requesterRole: state.role, adminCode
+    });
     if (data && data.ok) { applyWorldSnapshot(data, false); updateOpenWorldDOM(); }
   } catch {}
 }

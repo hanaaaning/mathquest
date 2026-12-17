@@ -5,7 +5,12 @@
 
 (function () {
   const TEACHER_CODES = new Set(['GURU123', 'GURU2026']);
+  const ADMIN_CODES = new Set(['DEV2026', 'DEV-MAY2026']);
   const PLAYER_TIMEOUT_SEC = 25;
+  const isValidAdmin = c => ADMIN_CODES.has(String(c || '').trim().toUpperCase());
+  const filterChatMsg = raw => (typeof window.filterProfanityChat === 'function'
+    ? window.filterProfanityChat(raw)
+    : { text: String(raw || ''), flagged: false });
 
   let fbDb = null;
   let fbReady = false;
@@ -668,9 +673,10 @@
       }
       const rc = cleanCode(payload.roomCode);
       const ref = fbDb.collection('mq_rooms').doc(rc);
+      const filtered = filterChatMsg(String(payload.text || '').trim().slice(0, 120));
       const entry = {
         id: Date.now(), sender: payload.name, role: payload.role === 'teacher' ? 'teacher' : 'student',
-        text: String(payload.text || '').trim().slice(0, 120),
+        text: filtered.text, flagged: !!filtered.flagged,
         time: new Date().toTimeString().slice(0, 5)
       };
       let outSnap = null;
@@ -679,6 +685,32 @@
         if (!doc.exists) return;
         const d = doc.data();
         const chat = [...(d.chat || []), entry].slice(-50);
+        tx.update(ref, { chat });
+        d.chat = chat;
+        outSnap = buildWorldSnapshot(rc, d);
+      });
+      if (outSnap) outSnap.flagged = !!filtered.flagged;
+      return outSnap || { ok: false, error: 'Room tidak ditemukan.' };
+    },
+
+    async worldDeleteChat({ roomCode, msgId, requesterName, requesterRole, adminCode }) {
+      if (!fbReady) {
+        return (await apiJson('/api/world/delete_chat', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomCode, msgId, requesterName, requesterRole, adminCode })
+        })).data;
+      }
+      if (requesterRole !== 'teacher' && !isValidAdmin(adminCode)) {
+        return { ok: false, error: 'Khusus Guru atau Developer.' };
+      }
+      const rc = cleanCode(roomCode);
+      const ref = fbDb.collection('mq_rooms').doc(rc);
+      let outSnap = null;
+      await fbDb.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        if (!doc.exists) return;
+        const d = doc.data();
+        const chat = (d.chat || []).filter(c => String(c.id || '') !== String(msgId));
         tx.update(ref, { chat });
         d.chat = chat;
         outSnap = buildWorldSnapshot(rc, d);
@@ -1462,6 +1494,7 @@
           classCode: d.classCode || '',
           rank: isTeacher ? 0 : (rankMap[uk] || Number(d.rank || 0)),
           text: d.text || '',
+          flagged: !!d.flagged,
           time: d.time || '',
           createdAt: Number(d.createdAt || 0)
         });
@@ -1477,8 +1510,9 @@
         })).data;
       }
       const name = String(payload.name || '').trim().slice(0, 30);
-      const text = String(payload.text || '').trim().slice(0, 180);
-      if (!name || !text) return { ok: false, error: 'Pesan tidak boleh kosong.' };
+      const rawText = String(payload.text || '').trim().slice(0, 180);
+      if (!name || !rawText) return { ok: false, error: 'Pesan tidak boleh kosong.' };
+      const filtered = filterChatMsg(rawText);
       const key = name.toLowerCase();
       const mid = `gc${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
       const docData = {
@@ -1490,35 +1524,258 @@
         photoUrl: String(payload.photoUrl || '').slice(0, 40000),
         classCode: cleanCode(payload.classCode || ''),
         rank: Number(payload.rank || 0),
-        text,
+        text: filtered.text,
+        flagged: Boolean(payload.flagged || filtered.flagged),
         time: new Date().toTimeString().slice(0, 5),
         createdAt: Date.now()
       };
       await fbDb.collection('mq_global_chat').doc(mid).set(docData);
-      // Silent trim oldest messages beyond 90
       fbDb.collection('mq_global_chat').orderBy('createdAt', 'desc').get().then(s => {
         if (s.size > 90) s.docs.slice(90).forEach(d => d.ref.delete().catch(() => {}));
       }).catch(() => {});
-      return this.globalChatList();
+      const listRes = await this.globalChatList();
+      listRes.flagged = !!filtered.flagged;
+      return listRes;
     },
 
-    async globalChatDelete({ msgId, requesterName, requesterRole }) {
+    async globalChatDelete({ msgId, requesterName, requesterRole, adminCode }) {
       if (!fbReady) {
         return (await apiJson('/api/global_chat/delete', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ msgId, requesterName, requesterRole })
+          body: JSON.stringify({ msgId, requesterName, requesterRole, adminCode })
         })).data;
       }
       const rKey = String(requesterName || '').trim().toLowerCase();
-      if (!msgId || !rKey || requesterRole !== 'teacher') {
-        return { ok: false, error: 'Hanya Guru yang dapat menghapus chat.' };
+      const adminOk = isValidAdmin(adminCode);
+      if (!msgId || (!rKey && !adminOk) || (requesterRole !== 'teacher' && !adminOk)) {
+        return { ok: false, error: 'Hanya Guru atau Developer yang dapat menghapus chat.' };
       }
-      const uDoc = await fbDb.collection('mq_users').doc(rKey).get();
-      if (!uDoc.exists || uDoc.data().role !== 'teacher') {
-        return { ok: false, error: 'Akses ditolak. Khusus akun Guru.' };
+      if (!adminOk) {
+        const uDoc = await fbDb.collection('mq_users').doc(rKey).get();
+        if (!uDoc.exists || uDoc.data().role !== 'teacher') {
+          return { ok: false, error: 'Akses ditolak. Khusus akun Guru.' };
+        }
       }
       await fbDb.collection('mq_global_chat').doc(String(msgId)).delete();
       return this.globalChatList();
+    },
+
+    async systemNoticesList() {
+      if (!fbReady) return (await apiJson('/api/system_notices')).data;
+      const snap = await fbDb.collection('mq_system_notices').get();
+      const notices = [];
+      snap.forEach(doc => {
+        const d = doc.data() || {};
+        if (d.active !== false) {
+          notices.push({
+            id: d.id || doc.id, category: d.category || 'info',
+            title: d.title || '', text: d.text || '', active: true,
+            createdAt: Number(d.createdAt || 0)
+          });
+        }
+      });
+      notices.sort((a, b) => b.createdAt - a.createdAt);
+      return { ok: true, notices };
+    },
+
+    async adminVerify(adminCode) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/verify', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adminCode })
+        })).data;
+      }
+      return isValidAdmin(adminCode) ? { ok: true } : { ok: false, error: 'Kode Developer salah.' };
+    },
+
+    async adminGetOverview(adminCode) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/overview', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adminCode })
+        })).data;
+      }
+      if (!isValidAdmin(adminCode)) return { ok: false, error: 'Akses ditolak.' };
+      const [uSnap, rSnap, qSnap, nSnap, sSnap, chatRes] = await Promise.all([
+        fbDb.collection('mq_users').get(),
+        fbDb.collection('mq_rooms').get(),
+        fbDb.collection('mq_quizzes').get(),
+        fbDb.collection('mq_system_notices').get(),
+        fbDb.collection('mq_snakes_duels').get(),
+        this.globalChatList()
+      ]);
+      const now = Math.floor(Date.now() / 1000);
+      const onlineKeys = new Set();
+      const rooms = [];
+      rSnap.forEach(doc => {
+        const d = doc.data() || {};
+        const active = prunePlayersMap(d.players);
+        Object.keys(active).forEach(k => onlineKeys.add(k));
+        rooms.push({
+          roomCode: doc.id, hostName: d.hostName || 'Guru',
+          studentCount: Object.values(active).filter(p => p.role !== 'teacher').length,
+          maxCapacity: Number(d.settings?.maxCapacity || 25),
+          locked: !!d.settings?.locked, createdAt: Number(d.createdAt || 0)
+        });
+      });
+      const users = [];
+      uSnap.forEach(doc => {
+        const d = doc.data() || {};
+        const uk = d.usernameKey || doc.id;
+        const lastSeenAt = Number(d.lastSeenAt || 0);
+        const hbOnline = d.isOnline !== false && lastSeenAt > 0 && (now - lastSeenAt) <= 90;
+        users.push({
+          usernameKey: uk, name: d.displayName || uk,
+          role: d.role || 'student', avatar: d.avatar || 'penjelajah',
+          classCode: cleanCode(d.classCode || (d.progress && d.progress.classCode) || ''),
+          progress: d.progress || {}, lastActivity: d.lastActivity || '-',
+          updatedAt: Number(d.updatedAt || 0), lastSeenAt: lastSeenAt || Number(d.updatedAt || 0),
+          online: onlineKeys.has(uk) || hbOnline
+        });
+      });
+      users.sort((a, b) => (a.role === b.role ? b.updatedAt - a.updatedAt : (a.role === 'teacher' ? -1 : 1)));
+      const quizzes = [];
+      qSnap.forEach(doc => quizzes.push(doc.data()));
+      quizzes.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      const notices = [];
+      nSnap.forEach(doc => {
+        const d = doc.data() || {};
+        notices.push({
+          id: d.id || doc.id, category: d.category || 'info',
+          title: d.title || '', text: d.text || '', active: d.active !== false,
+          createdAt: Number(d.createdAt || 0)
+        });
+      });
+      notices.sort((a, b) => b.createdAt - a.createdAt);
+      const snakesDuels = [];
+      sSnap.forEach(doc => {
+        const d = doc.data() || {};
+        snakesDuels.push({
+          id: d.id || doc.id, roomCode: d.roomCode || '', status: d.status || '',
+          p1Name: d.p1?.name || '', p2Name: d.p2?.name || '', updatedAt: Number(d.updatedAt || 0)
+        });
+      });
+      return {
+        ok: true, users, rooms, quizzes, notices, snakesDuels,
+        globalChat: chatRes.messages || []
+      };
+    },
+
+    async adminDeleteUser({ targetKey, adminCode }) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/delete_user', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetKey, adminCode })
+        })).data;
+      }
+      if (!isValidAdmin(adminCode)) return { ok: false, error: 'Akses ditolak.' };
+      if (targetKey) await fbDb.collection('mq_users').doc(String(targetKey).toLowerCase()).delete();
+      return { ok: true };
+    },
+
+    async adminUpdateUser({ targetKey, coinsDelta, classCode, role, adminCode }) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/update_user', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetKey, coinsDelta, classCode, role, adminCode })
+        })).data;
+      }
+      if (!isValidAdmin(adminCode)) return { ok: false, error: 'Akses ditolak.' };
+      const ref = fbDb.collection('mq_users').doc(String(targetKey || '').toLowerCase());
+      const doc = await ref.get();
+      if (!doc.exists) return { ok: false, error: 'Akun tidak ditemukan.' };
+      const d = doc.data() || {};
+      const prog = Object.assign({}, d.progress || {});
+      const upd = {};
+      if (role === 'student' || role === 'teacher') {
+        upd.role = role;
+        prog.role = role;
+      }
+      if (classCode !== undefined) {
+        const cc = cleanCode(classCode);
+        upd.classCode = cc;
+        prog.classCode = cc;
+      }
+      if (Number(coinsDelta)) {
+        prog.coins = Math.max(0, Number(prog.coins || 0) + Number(coinsDelta));
+      }
+      upd.progress = prog;
+      await ref.update(upd);
+      return { ok: true };
+    },
+
+    async adminSaveNotice({ id, category, title, text, active = true, adminCode }) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/notice_save', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, category, title, text, active, adminCode })
+        })).data;
+      }
+      if (!isValidAdmin(adminCode)) return { ok: false, error: 'Akses ditolak.' };
+      const nid = String(id || '').trim() || `nt${Date.now()}`;
+      const cat = ['update', 'ban', 'info', 'maint'].includes(category) ? category : 'info';
+      const docData = {
+        id: nid, category: cat, title: String(title || '').trim().slice(0, 80),
+        text: String(text || '').trim().slice(0, 300), active: !!active,
+        createdAt: Math.floor(Date.now() / 1000)
+      };
+      await fbDb.collection('mq_system_notices').doc(nid).set(docData, { merge: true });
+      return { ok: true, id: nid };
+    },
+
+    async adminDeleteNotice({ noticeId, adminCode }) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/notice_delete', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ noticeId, adminCode })
+        })).data;
+      }
+      if (!isValidAdmin(adminCode)) return { ok: false, error: 'Akses ditolak.' };
+      if (noticeId) await fbDb.collection('mq_system_notices').doc(String(noticeId)).delete();
+      return { ok: true };
+    },
+
+    async adminClearGlobalChat(adminCode) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/clear_global_chat', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adminCode })
+        })).data;
+      }
+      if (!isValidAdmin(adminCode)) return { ok: false, error: 'Akses ditolak.' };
+      const snap = await fbDb.collection('mq_global_chat').get();
+      await Promise.all(snap.docs.map(d => d.ref.delete().catch(() => {})));
+      return { ok: true };
+    },
+
+    async adminDeleteQuiz({ quizCode, adminCode }) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/delete_quiz', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ quizCode, adminCode })
+        })).data;
+      }
+      if (!isValidAdmin(adminCode)) return { ok: false, error: 'Akses ditolak.' };
+      const qc = cleanCode(quizCode);
+      if (qc) await fbDb.collection('mq_quizzes').doc(qc).delete();
+      return { ok: true };
+    },
+
+    async adminDeleteRoom({ roomCode, adminCode }) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/delete_room', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ roomCode, adminCode })
+        })).data;
+      }
+      if (!isValidAdmin(adminCode)) return { ok: false, error: 'Akses ditolak.' };
+      const rc = cleanCode(roomCode);
+      if (rc) await fbDb.collection('mq_rooms').doc(rc).delete();
+      return { ok: true };
+    },
+
+    async adminDeleteSnakes({ duelId, adminCode }) {
+      if (!fbReady) {
+        return (await apiJson('/api/admin/delete_snakes', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ duelId, adminCode })
+        })).data;
+      }
+      if (!isValidAdmin(adminCode)) return { ok: false, error: 'Akses ditolak.' };
+      if (duelId) await fbDb.collection('mq_snakes_duels').doc(String(duelId)).delete();
+      return { ok: true };
     }
   };
 })();

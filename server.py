@@ -25,7 +25,39 @@ VALID_TOPICS = {
 }
 TOPIC_BANK_KEYS = [t for t in VALID_TOPICS if t != "all"]
 TEACHER_CODES = {"GURU123", "GURU2026"}
+ADMIN_CODES = {"DEV2026", "DEV-MAY2026"}
 PLAYER_TIMEOUT_SEC = 25
+
+BAD_CHAT_WORDS = {
+    "anjing", "anjir", "anjrit", "anjay", "asu", "babi", "bacot", "bajingan",
+    "bangsat", "bego", "bejad", "bodoh", "blok", "brengsek", "cuk", "jancok", "jancuk", "dancok",
+    "geblek", "goblok", "idiot", "jablay", "kampret", "keparat", "kontol", "kntl", "kunyuk", "lonte",
+    "memek", "mmk", "monyet", "ngentot", "ngentd", "pantek", "peler", "perek",
+    "sialan", "sundal", "tai", "tolol", "fk", "fuck", "shit", "bitch", "asshole", "bastard"
+}
+
+
+def filter_chat_text(raw_text: str):
+    parts = re.split(r"(\s+)", str(raw_text or ""))
+    flagged = False
+    out = []
+    for p in parts:
+        if not p or p.isspace():
+            out.append(p)
+            continue
+        low = p.lower().replace("0", "o").replace("1", "i").replace("3", "e").replace("4", "a").replace("@", "a").replace("5", "s").replace("$", "s").replace("7", "t")
+        norm = re.sub(r"[^a-z]", "", low)
+        collapsed = re.sub(r"(.)\1+", r"\1", norm)
+        if norm and (norm in BAD_CHAT_WORDS or collapsed in BAD_CHAT_WORDS):
+            flagged = True
+            out.append((p[0] + "*" * min(6, len(p) - 1)) if len(p) > 1 else "***")
+        else:
+            out.append(p)
+    return "".join(out), flagged
+
+
+def is_valid_admin(code) -> bool:
+    return str(code or "").strip().upper() in ADMIN_CODES
 
 LOCK = threading.Lock()
 WORLD_ROOMS = {}  # room_code -> {"players": {}, "chat": [], "quiz": {...}}
@@ -99,6 +131,21 @@ def init_db():
                 photo_url TEXT NOT NULL DEFAULT '',
                 class_code TEXT NOT NULL DEFAULT '',
                 text TEXT NOT NULL,
+                flagged INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+        """)
+        try:
+            conn.execute("ALTER TABLE global_chat ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS system_notices (
+                id TEXT PRIMARY KEY,
+                category TEXT NOT NULL DEFAULT 'info',
+                title TEXT NOT NULL,
+                text TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
                 created_at INTEGER NOT NULL
             )
         """)
@@ -600,6 +647,17 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 conn.close()
             return self.send_json(200, {"ok": True, "messages": msgs})
 
+        if parsed.path == "/api/system_notices":
+            with LOCK:
+                conn = get_db()
+                rows = conn.execute("SELECT * FROM system_notices WHERE active = 1 ORDER BY created_at DESC LIMIT 20").fetchall()
+                notices = [{
+                    "id": r["id"], "category": r["category"], "title": r["title"],
+                    "text": r["text"], "active": bool(r["active"]), "createdAt": int(r["created_at"] or 0)
+                } for r in rows]
+                conn.close()
+            return self.send_json(200, {"ok": True, "notices": notices})
+
         return super().do_GET()
 
     def do_POST(self):
@@ -865,9 +923,10 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
             name = str(data.get("name", "")).strip()
             rc = clean_room_code(data.get("roomCode", ""))
             role = "teacher" if data.get("role") == "teacher" else "student"
-            text = str(data.get("text", "")).strip()[:120]
-            if not name or not text or not rc:
+            raw_text = str(data.get("text", "")).strip()[:120]
+            if not name or not raw_text or not rc:
                 return self.send_json(400, {"ok": False, "error": "Pesan atau kode room kosong."})
+            clean_text, is_flagged = filter_chat_text(raw_text)
             with LOCK:
                 conn = get_db()
                 bundle = ensure_room(conn, rc, create_if_missing=False)
@@ -879,11 +938,31 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                     "id": int(time.time() * 1000),
                     "sender": name,
                     "role": role,
-                    "text": text,
+                    "text": clean_text,
+                    "flagged": is_flagged,
                     "time": time.strftime("%H:%M"),
                 })
                 if len(room["chat"]) > 50:
                     del room["chat"][:-50]
+                snap = world_snapshot(conn, rc)
+                conn.close()
+            return self.send_json(200, snap)
+
+        if parsed.path == "/api/world/delete_chat":
+            rc = clean_room_code(data.get("roomCode", ""))
+            msg_id = str(data.get("msgId", "")).strip()
+            req_role = str(data.get("requesterRole", "")).strip()
+            admin_ok = is_valid_admin(data.get("adminCode", ""))
+            if req_role != "teacher" and not admin_ok:
+                return self.send_json(403, {"ok": False, "error": "Khusus Guru atau Developer."})
+            with LOCK:
+                conn = get_db()
+                bundle = ensure_room(conn, rc, create_if_missing=False)
+                if not bundle:
+                    conn.close()
+                    return self.send_json(404, {"ok": False, "error": "Room tidak ditemukan."})
+                _, room, _ = bundle
+                room["chat"] = [c for c in room.get("chat", []) if str(c.get("id", "")) != msg_id]
                 snap = world_snapshot(conn, rc)
                 conn.close()
             return self.send_json(200, snap)
@@ -1335,9 +1414,10 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/global_chat/send":
             name = str(data.get("name", "")).strip()[:30]
-            text = str(data.get("text", "")).strip()[:180]
-            if not name or not text:
+            raw_text = str(data.get("text", "")).strip()[:180]
+            if not name or not raw_text:
                 return self.send_json(400, {"ok": False, "error": "Nama atau isi pesan kosong."})
+            clean_text, is_flagged = filter_chat_text(raw_text)
             key = name.lower()
             role = "teacher" if data.get("role") == "teacher" else "student"
             avatar = str(data.get("avatar", "penjelajah")).strip()[:30] or "penjelajah"
@@ -1359,31 +1439,32 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                             pass
                 with conn:
                     conn.execute(
-                        "INSERT INTO global_chat (id, username_key, display_name, role, avatar, photo_url, class_code, text, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (mid, key, name, role, avatar, photo_url, cc, text, now_ms),
+                        "INSERT INTO global_chat (id, username_key, display_name, role, avatar, photo_url, class_code, text, flagged, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (mid, key, name, role, avatar, photo_url, cc, clean_text, 1 if is_flagged else 0, now_ms),
                     )
                     conn.execute(
                         "DELETE FROM global_chat WHERE id NOT IN (SELECT id FROM global_chat ORDER BY created_at DESC LIMIT 100)"
                     )
                 msgs = fetch_global_chat(conn)
                 conn.close()
-            return self.send_json(200, {"ok": True, "messages": msgs})
+            return self.send_json(200, {"ok": True, "messages": msgs, "flagged": is_flagged})
 
         if parsed.path == "/api/global_chat/delete":
             msg_id = str(data.get("msgId", "")).strip()
             req_name = str(data.get("requesterName", "")).strip()
             req_key = req_name.lower()
             req_role = str(data.get("requesterRole", "")).strip()
-            if not msg_id or not req_key:
+            admin_ok = is_valid_admin(data.get("adminCode", ""))
+            if not msg_id or (not req_key and not admin_ok):
                 return self.send_json(400, {"ok": False, "error": "Data tidak lengkap."})
             with LOCK:
                 conn = get_db()
-                u_row = conn.execute("SELECT role FROM users WHERE username_key = ?", (req_key,)).fetchone()
+                u_row = conn.execute("SELECT role FROM users WHERE username_key = ?", (req_key,)).fetchone() if req_key else None
                 is_teacher = (u_row and u_row["role"] == "teacher") or (req_role == "teacher" and not u_row)
-                if not is_teacher:
+                if not is_teacher and not admin_ok:
                     conn.close()
-                    return self.send_json(403, {"ok": False, "error": "Hanya Guru yang dapat menghapus pesan global."})
+                    return self.send_json(403, {"ok": False, "error": "Hanya Guru atau Developer yang dapat menghapus pesan global."})
                 with conn:
                     conn.execute("DELETE FROM global_chat WHERE id = ?", (msg_id,))
                 msgs = fetch_global_chat(conn)
@@ -1710,6 +1791,202 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 conn.close()
             return self.send_json(200, {"ok": True, "deleted": deleted})
 
+        if parsed.path == "/api/admin/verify":
+            if is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(200, {"ok": True})
+            return self.send_json(403, {"ok": False, "error": "Kode Developer salah."})
+
+        if parsed.path == "/api/admin/overview":
+            if not is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
+            with LOCK:
+                conn = get_db()
+                u_rows = conn.execute("SELECT * FROM users ORDER BY updated_at DESC").fetchall()
+                online_keys = set()
+                for rm in WORLD_ROOMS.values():
+                    prune_room(rm)
+                    online_keys.update(rm["players"].keys())
+                now_hb = time.time()
+                users_out = []
+                for r in u_rows:
+                    try:
+                        prog = json.loads(r["progress_json"] or "{}")
+                    except Exception:
+                        prog = {}
+                    uk = r["username_key"]
+                    is_online = (uk in online_keys) or ((now_hb - ONLINE_HEARTBEAT.get(uk, 0)) <= 90)
+                    users_out.append({
+                        "usernameKey": uk,
+                        "name": r["display_name"],
+                        "role": r["role"],
+                        "avatar": r["avatar"],
+                        "classCode": clean_room_code(r["class_code"] if "class_code" in r.keys() else ""),
+                        "progress": prog,
+                        "lastActivity": r["last_activity"] or "-",
+                        "updatedAt": int(r["updated_at"] or 0),
+                        "lastSeenAt": int(ONLINE_HEARTBEAT.get(uk, r["updated_at"] or 0)),
+                        "online": is_online,
+                    })
+                rm_rows = conn.execute("SELECT * FROM world_rooms ORDER BY created_at DESC").fetchall()
+                rooms_out = []
+                for rr in rm_rows:
+                    rc = rr["room_code"]
+                    rm = WORLD_ROOMS.get(rc)
+                    sc = sum(1 for p in rm["players"].values() if p.get("role") != "teacher") if rm else 0
+                    rooms_out.append({
+                        "roomCode": rc, "hostName": rr["host_name"], "studentCount": sc,
+                        "maxCapacity": int(rr["max_capacity"]), "locked": bool(rr["locked"]),
+                        "createdAt": int(rr["created_at"] or 0)
+                    })
+                q_rows = conn.execute("SELECT * FROM custom_quizzes ORDER BY created_at DESC LIMIT 60").fetchall()
+                quizzes_out = [quiz_row_to_dict(qr) for qr in q_rows]
+                n_rows = conn.execute("SELECT * FROM system_notices ORDER BY created_at DESC").fetchall()
+                notices_out = [{
+                    "id": nr["id"], "category": nr["category"], "title": nr["title"],
+                    "text": nr["text"], "active": bool(nr["active"]), "createdAt": int(nr["created_at"] or 0)
+                } for nr in n_rows]
+                snakes_out = [{
+                    "id": did, "roomCode": d.get("roomCode", ""), "status": d.get("status", ""),
+                    "p1Name": (d.get("p1") or {}).get("name", ""), "p2Name": (d.get("p2") or {}).get("name", ""),
+                    "updatedAt": int(d.get("updatedAt", 0) or 0)
+                } for did, d in SNAKES_DUELS.items()]
+                chat_out = fetch_global_chat(conn)
+                conn.close()
+            return self.send_json(200, {
+                "ok": True, "users": users_out, "rooms": rooms_out, "quizzes": quizzes_out,
+                "notices": notices_out, "snakesDuels": snakes_out, "globalChat": chat_out
+            })
+
+        if parsed.path == "/api/admin/delete_user":
+            if not is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
+            target_key = str(data.get("targetKey", "")).strip().lower()
+            if not target_key:
+                return self.send_json(400, {"ok": False, "error": "Target kosong."})
+            with LOCK:
+                conn = get_db()
+                with conn:
+                    conn.execute("DELETE FROM users WHERE username_key = ?", (target_key,))
+                ONLINE_HEARTBEAT.pop(target_key, None)
+                for rm in WORLD_ROOMS.values():
+                    rm["players"].pop(target_key, None)
+                conn.close()
+            return self.send_json(200, {"ok": True})
+
+        if parsed.path == "/api/admin/update_user":
+            if not is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
+            target_key = str(data.get("targetKey", "")).strip().lower()
+            with LOCK:
+                conn = get_db()
+                row = conn.execute("SELECT * FROM users WHERE username_key = ?", (target_key,)).fetchone()
+                if not row:
+                    conn.close()
+                    return self.send_json(404, {"ok": False, "error": "Akun tidak ditemukan."})
+                try:
+                    prog = json.loads(row["progress_json"] or "{}")
+                except Exception:
+                    prog = {}
+                new_role = row["role"]
+                if data.get("role") in ("student", "teacher"):
+                    new_role = data["role"]
+                    prog["role"] = new_role
+                new_cc = clean_room_code(row["class_code"] or "")
+                if "classCode" in data:
+                    new_cc = clean_room_code(data.get("classCode", ""))
+                    prog["classCode"] = new_cc
+                coins_delta = int(data.get("coinsDelta", 0) or 0)
+                if coins_delta:
+                    prog["coins"] = max(0, int(prog.get("coins", 0) or 0) + coins_delta)
+                with conn:
+                    conn.execute(
+                        "UPDATE users SET role = ?, class_code = ?, progress_json = ? WHERE username_key = ?",
+                        (new_role, new_cc, json.dumps(prog), target_key),
+                    )
+                conn.close()
+            return self.send_json(200, {"ok": True})
+
+        if parsed.path == "/api/admin/notice_save":
+            if not is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
+            nid = str(data.get("id", "")).strip() or f"nt{int(time.time() * 1000)}"
+            cat = str(data.get("category", "info")).strip()
+            if cat not in ("update", "ban", "info", "maint"):
+                cat = "info"
+            title = str(data.get("title", "")).strip()[:80]
+            text = str(data.get("text", "")).strip()[:300]
+            active = 1 if data.get("active", True) else 0
+            if not nid or (not title and not text):
+                return self.send_json(400, {"ok": False, "error": "Judul atau isi pengumuman kosong."})
+            with LOCK:
+                conn = get_db()
+                ex = conn.execute("SELECT id FROM system_notices WHERE id = ?", (nid,)).fetchone()
+                with conn:
+                    if ex:
+                        conn.execute(
+                            "UPDATE system_notices SET category = ?, title = ?, text = ?, active = ? WHERE id = ?",
+                            (cat, title, text, active, nid),
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT INTO system_notices (id, category, title, text, active, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                            (nid, cat, title, text, active, int(time.time())),
+                        )
+                conn.close()
+            return self.send_json(200, {"ok": True, "id": nid})
+
+        if parsed.path == "/api/admin/notice_delete":
+            if not is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
+            nid = str(data.get("noticeId", "")).strip()
+            with LOCK:
+                conn = get_db()
+                with conn:
+                    conn.execute("DELETE FROM system_notices WHERE id = ?", (nid,))
+                conn.close()
+            return self.send_json(200, {"ok": True})
+
+        if parsed.path == "/api/admin/clear_global_chat":
+            if not is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
+            with LOCK:
+                conn = get_db()
+                with conn:
+                    conn.execute("DELETE FROM global_chat")
+                conn.close()
+            return self.send_json(200, {"ok": True})
+
+        if parsed.path == "/api/admin/delete_room":
+            if not is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
+            rc = clean_room_code(data.get("roomCode", ""))
+            with LOCK:
+                WORLD_ROOMS.pop(rc, None)
+                conn = get_db()
+                with conn:
+                    conn.execute("DELETE FROM world_rooms WHERE room_code = ?", (rc,))
+                conn.close()
+            return self.send_json(200, {"ok": True})
+
+        if parsed.path == "/api/admin/delete_quiz":
+            if not is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
+            qc = clean_room_code(data.get("quizCode", ""))
+            with LOCK:
+                conn = get_db()
+                with conn:
+                    conn.execute("DELETE FROM custom_quizzes WHERE quiz_code = ?", (qc,))
+                conn.close()
+            return self.send_json(200, {"ok": True})
+
+        if parsed.path == "/api/admin/delete_snakes":
+            if not is_valid_admin(data.get("adminCode", "")):
+                return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
+            did = str(data.get("duelId", "")).strip()
+            with LOCK:
+                SNAKES_DUELS.pop(did, None)
+            return self.send_json(200, {"ok": True})
+
         return self.send_json(404, {"ok": False, "error": "Endpoint tidak ditemukan."})
 
 
@@ -1830,6 +2107,7 @@ def fetch_global_chat(conn) -> list:
             "classCode": r["class_code"] or "",
             "rank": 0 if r["role"] == "teacher" else int(rank_map.get(uk, 0)),
             "text": r["text"],
+            "flagged": bool(r["flagged"] if "flagged" in r.keys() else 0),
             "time": time_str,
             "createdAt": int(r["created_at"] or 0),
         })
